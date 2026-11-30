@@ -145,6 +145,18 @@ pub mod task {
         /// cannot take the requested policy returns
         /// [`ApiError::OperationNotSupported`].
         pub fn ax_set_current_policy(policy: AxSchedPolicy) -> crate::ApiResult;
+        /// Updates the reservation of a task already running under Deadline policy.
+        ///
+        /// Invalid parameters return [`ApiError::InvalidInput`]. A task whose
+        /// current policy is not Deadline returns
+        /// [`ApiError::OperationNotSupported`]; use [`ax_set_current_policy`]
+        /// with [`AxSchedPolicy::Deadline`] to enter Deadline scheduling.
+        pub fn ax_set_current_deadline(
+            runtime_ns: u64,
+            deadline_ns: u64,
+            period_ns: u64,
+            flags: u32
+        ) -> crate::ApiResult;
         /// Returns the scheduling policy of the current task.
         ///
         /// Kernel-only policies, Fair modes, and RoundRobin quanta that

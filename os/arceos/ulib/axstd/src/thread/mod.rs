@@ -4,7 +4,19 @@ mod multi;
 use core::num::NonZero;
 
 use ax_api::task as api;
+pub use ax_api::task::AxSchedPolicy as SchedPolicy;
 pub use multi::*;
+
+/// Sets the current thread's base scheduling policy.
+pub fn set_current_policy(policy: SchedPolicy) -> crate::StdResult {
+    api::ax_set_current_policy(policy)?;
+    Ok(())
+}
+
+/// Returns the current thread's base scheduling policy.
+pub fn get_current_policy() -> crate::StdResult<SchedPolicy> {
+    Ok(api::ax_get_current_policy()?)
+}
 
 /// Current thread gives up the CPU time voluntarily, and switches to another
 /// ready thread.

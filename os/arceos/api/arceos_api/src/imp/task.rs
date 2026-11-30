@@ -23,7 +23,7 @@ pub fn ax_exit(exit_code: i32) -> ! {
 cfg_task! {
     use core::time::Duration;
     use ax_runtime::task::sched::{
-        CpuId, CpuSet, FairMode, Nice, RtPriority, SchedulePolicy,
+        CpuId, CpuSet, DeadlineFlags, DeadlinePolicy, FairMode, Nice, RtPriority, SchedulePolicy,
     };
 
     /// Application-facing scheduling policy.
@@ -50,6 +50,43 @@ cfg_task! {
             /// Per-dispatch time slice in milliseconds; must be non-zero.
             quantum_ms: u64,
         },
+        /// Earliest-deadline-first scheduling with CBS accounting.
+        Deadline {
+            /// Reserved runtime per period in nanoseconds; must be non-zero.
+            runtime_ns: u64,
+            /// Relative deadline in nanoseconds; `runtime_ns <= deadline_ns`.
+            deadline_ns: u64,
+            /// Replenishment period in nanoseconds; `deadline_ns <= period_ns`.
+            period_ns: u64,
+            /// Linux SCHED_DEADLINE behavior flags.
+            flags: u32,
+        },
+    }
+
+    fn deadline_policy_from_parts(
+        runtime_ns: u64,
+        deadline_ns: u64,
+        period_ns: u64,
+        flags: u32,
+    ) -> Result<SchedulePolicy, crate::ApiError> {
+        let flags =
+            DeadlineFlags::from_bits(flags).map_err(|_| crate::ApiError::InvalidInput)?;
+        let deadline = DeadlinePolicy::new(runtime_ns, deadline_ns, period_ns, flags)
+            .map_err(|_| crate::ApiError::InvalidInput)?;
+        Ok(SchedulePolicy::deadline(deadline))
+    }
+
+    fn deadline_policy_for_current(
+        current: SchedulePolicy,
+        runtime_ns: u64,
+        deadline_ns: u64,
+        period_ns: u64,
+        flags: u32,
+    ) -> Result<SchedulePolicy, crate::ApiError> {
+        if !matches!(current, SchedulePolicy::Deadline(_)) {
+            return Err(crate::ApiError::OperationNotSupported);
+        }
+        deadline_policy_from_parts(runtime_ns, deadline_ns, period_ns, flags)
     }
 
     fn policy_from_ax(policy: AxSchedPolicy) -> Result<SchedulePolicy, crate::ApiError> {
@@ -73,6 +110,12 @@ cfg_task! {
                 SchedulePolicy::round_robin_with_quantum(priority, quantum_ns)
                     .map_err(|_| crate::ApiError::InvalidInput)
             }
+            AxSchedPolicy::Deadline {
+                runtime_ns,
+                deadline_ns,
+                period_ns,
+                flags,
+            } => deadline_policy_from_parts(runtime_ns, deadline_ns, period_ns, flags),
         }
     }
 
@@ -82,9 +125,9 @@ cfg_task! {
                 nice,
                 mode: FairMode::Normal,
             } => Ok(AxSchedPolicy::Fair { nice: nice.get() }),
-            SchedulePolicy::Fair { .. }
-            | SchedulePolicy::KernelStop
-            | SchedulePolicy::Deadline(_) => Err(crate::ApiError::OperationNotSupported),
+            SchedulePolicy::Fair { .. } | SchedulePolicy::KernelStop => {
+                Err(crate::ApiError::OperationNotSupported)
+            }
             SchedulePolicy::Fifo { priority } => {
                 Ok(AxSchedPolicy::Fifo { priority: priority.get() })
             }
@@ -100,6 +143,12 @@ cfg_task! {
                     quantum_ms: quantum_ns / 1_000_000,
                 })
             }
+            SchedulePolicy::Deadline(deadline) => Ok(AxSchedPolicy::Deadline {
+                runtime_ns: deadline.runtime_ns(),
+                deadline_ns: deadline.deadline_ns(),
+                period_ns: deadline.period_ns(),
+                flags: deadline.flags().bits(),
+            }),
         }
     }
 
@@ -217,6 +266,30 @@ cfg_task! {
             "read current task handle",
         )?;
         task_result(thread.set_policy(policy), "set current task policy")
+    }
+
+    /// Updates the reservation of a task already running under Deadline policy.
+    ///
+    /// Other policies return [`ApiError::OperationNotSupported`]; use
+    /// [`ax_set_current_policy`] with [`AxSchedPolicy::Deadline`] to enter it.
+    pub fn ax_set_current_deadline(
+        runtime_ns: u64,
+        deadline_ns: u64,
+        period_ns: u64,
+        flags: u32,
+    ) -> crate::ApiResult {
+        let thread = task_result(
+            ax_runtime::task::thread::current::current_thread_handle(),
+            "read current task handle",
+        )?;
+        let policy = deadline_policy_for_current(
+            thread.base_policy(),
+            runtime_ns,
+            deadline_ns,
+            period_ns,
+            flags,
+        )?;
+        task_result(thread.set_policy(policy), "set current task deadline")
     }
 
     /// Returns the current task's base scheduling policy.
@@ -373,10 +446,12 @@ cfg_task! {
             );
         }
 
-        use ax_runtime::task::sched::{FairMode, Nice, RtPriority, SchedulePolicy};
+        use ax_runtime::task::sched::{
+            DeadlineFlags, DeadlinePolicy, FairMode, Nice, RtPriority, SchedulePolicy,
+        };
 
         #[test]
-        fn ax_policy_converts_valid_fair_fifo_and_round_robin() {
+        fn ax_policy_converts_valid_tagged_policies() {
             assert_eq!(
                 policy_from_ax(AxSchedPolicy::Fair { nice: -20 }).unwrap(),
                 SchedulePolicy::fair(Nice::new(-20).unwrap(), FairMode::Normal)
@@ -396,6 +471,48 @@ cfg_task! {
                     5_000_000
                 )
                 .unwrap()
+            );
+            assert_eq!(
+                policy_from_ax(AxSchedPolicy::Deadline {
+                    runtime_ns: 1_000_000,
+                    deadline_ns: 2_000_000,
+                    period_ns: 4_000_000,
+                    flags: 0b101,
+                })
+                .unwrap(),
+                SchedulePolicy::deadline(
+                    DeadlinePolicy::new(
+                        1_000_000,
+                        2_000_000,
+                        4_000_000,
+                        DeadlineFlags::RECLAIM | DeadlineFlags::RESET_ON_FORK,
+                    )
+                    .unwrap()
+                )
+            );
+        }
+
+        #[test]
+        fn ax_deadline_update_requires_current_deadline_policy() {
+            for current in [
+                SchedulePolicy::fair(Nice::ZERO, FairMode::Normal),
+                SchedulePolicy::fifo(RtPriority::new(1).unwrap()),
+                SchedulePolicy::round_robin_with_quantum(RtPriority::new(1).unwrap(), 1_000_000)
+                    .unwrap(),
+            ] {
+                assert_eq!(
+                    deadline_policy_for_current(current, 1, 2, 3, 0),
+                    Err(crate::ApiError::OperationNotSupported)
+                );
+            }
+            let current = SchedulePolicy::deadline(
+                DeadlinePolicy::new(1, 2, 3, DeadlineFlags::NONE).unwrap(),
+            );
+            assert_eq!(
+                deadline_policy_for_current(current, 4, 5, 6, 0).unwrap(),
+                SchedulePolicy::deadline(
+                    DeadlinePolicy::new(4, 5, 6, DeadlineFlags::NONE).unwrap()
+                )
             );
         }
 
@@ -431,6 +548,31 @@ cfg_task! {
                 policy_from_ax(AxSchedPolicy::RoundRobin {
                     priority: 1,
                     quantum_ms: u64::MAX,
+                }),
+                Err(crate::ApiError::InvalidInput)
+            );
+            for (runtime_ns, deadline_ns, period_ns) in [
+                (0, 1, 1),
+                (2, 1, 1),
+                (1, 2, 1),
+                (1, 1, 1_u64 << 63),
+            ] {
+                assert_eq!(
+                    policy_from_ax(AxSchedPolicy::Deadline {
+                        runtime_ns,
+                        deadline_ns,
+                        period_ns,
+                        flags: 0,
+                    }),
+                    Err(crate::ApiError::InvalidInput)
+                );
+            }
+            assert_eq!(
+                policy_from_ax(AxSchedPolicy::Deadline {
+                    runtime_ns: 1,
+                    deadline_ns: 1,
+                    period_ns: 1,
+                    flags: 1 << 31,
                 }),
                 Err(crate::ApiError::InvalidInput)
             );
@@ -471,6 +613,23 @@ cfg_task! {
                     .unwrap()
                 ),
                 Err(crate::ApiError::OperationNotSupported)
+            );
+            assert_eq!(
+                policy_to_ax(SchedulePolicy::deadline(
+                    DeadlinePolicy::new(
+                        1_000_000,
+                        2_000_000,
+                        4_000_000,
+                        DeadlineFlags::RECLAIM | DeadlineFlags::DL_OVERRUN,
+                    )
+                    .unwrap()
+                )),
+                Ok(AxSchedPolicy::Deadline {
+                    runtime_ns: 1_000_000,
+                    deadline_ns: 2_000_000,
+                    period_ns: 4_000_000,
+                    flags: (DeadlineFlags::RECLAIM | DeadlineFlags::DL_OVERRUN).bits(),
+                })
             );
         }
 

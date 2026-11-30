@@ -13,6 +13,17 @@ pub fn set_current_policy(policy: SchedPolicy) -> crate::StdResult {
     Ok(())
 }
 
+/// Updates the reservation of the current thread while it runs under Deadline policy.
+pub fn set_current_deadline(
+    runtime_ns: u64,
+    deadline_ns: u64,
+    period_ns: u64,
+    flags: u32,
+) -> crate::StdResult {
+    api::ax_set_current_deadline(runtime_ns, deadline_ns, period_ns, flags)?;
+    Ok(())
+}
+
 /// Returns the current thread's base scheduling policy.
 pub fn get_current_policy() -> crate::StdResult<SchedPolicy> {
     Ok(api::ax_get_current_policy()?)

@@ -7,6 +7,7 @@ use core::{cell::UnsafeCell, num::NonZeroU64};
 
 use ax_api::task::{self as api, AxTaskHandle};
 
+use super::SchedPolicy;
 use crate::{StdError, StdResult};
 
 /// A unique identifier for a running thread.
@@ -49,6 +50,8 @@ pub struct Builder {
     name: Option<String>,
     // The size of the stack for the spawned thread in bytes
     stack_size: Option<usize>,
+    // The base scheduling policy applied before the thread is published
+    policy: Option<SchedPolicy>,
 }
 
 impl Builder {
@@ -58,6 +61,7 @@ impl Builder {
         Builder {
             name: None,
             stack_size: None,
+            policy: None,
         }
     }
 
@@ -70,6 +74,12 @@ impl Builder {
     /// Sets the size of the stack (in bytes) for the new thread.
     pub fn stack_size(mut self, size: usize) -> Builder {
         self.stack_size = Some(size);
+        self
+    }
+
+    /// Sets the base scheduling policy applied when the thread is created.
+    pub fn policy(mut self, policy: SchedPolicy) -> Builder {
+        self.policy = Some(policy);
         self
     }
 
@@ -113,7 +123,12 @@ impl Builder {
             drop(their_packet);
         };
 
-        let task = api::ax_spawn(main, name, stack_size);
+        let task = match self.policy {
+            Some(policy) => {
+                api::ax_spawn_with_policy(main, name, stack_size, policy).map_err(StdError::from)?
+            }
+            None => api::ax_spawn(main, name, stack_size),
+        };
         Ok(JoinHandle {
             thread: Thread::from_id(task.id()),
             native: task,

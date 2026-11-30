@@ -22,7 +22,86 @@ pub fn ax_exit(exit_code: i32) -> ! {
 
 cfg_task! {
     use core::time::Duration;
-    use {ax_runtime::task::sched::CpuId, ax_runtime::task::sched::CpuSet};
+    use ax_runtime::task::sched::{
+        CpuId, CpuSet, FairMode, Nice, RtPriority, SchedulePolicy,
+    };
+
+    /// Application-facing scheduling policy.
+    ///
+    /// Fair uses Normal-mode Linux nice values in `-20..=19`. Fifo and
+    /// RoundRobin use POSIX real-time priorities in `1..=99`, where larger
+    /// values run first. RoundRobin's `quantum_ms` must be non-zero.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum AxSchedPolicy {
+        /// EEVDF fair scheduling in Normal mode with a Linux nice value.
+        Fair {
+            /// Nice value in `-20..=19`.
+            nice: i8,
+        },
+        /// First-in/first-out fixed-priority scheduling.
+        Fifo {
+            /// Real-time priority in `1..=99`.
+            priority: u8,
+        },
+        /// Fixed-priority round-robin scheduling.
+        RoundRobin {
+            /// Real-time priority in `1..=99`.
+            priority: u8,
+            /// Per-dispatch time slice in milliseconds; must be non-zero.
+            quantum_ms: u64,
+        },
+    }
+
+    fn policy_from_ax(policy: AxSchedPolicy) -> Result<SchedulePolicy, crate::ApiError> {
+        match policy {
+            AxSchedPolicy::Fair { nice } => Ok(SchedulePolicy::fair(
+                Nice::new(nice).map_err(|_| crate::ApiError::InvalidInput)?,
+                FairMode::Normal,
+            )),
+            AxSchedPolicy::Fifo { priority } => Ok(SchedulePolicy::fifo(
+                RtPriority::new(priority).map_err(|_| crate::ApiError::InvalidInput)?,
+            )),
+            AxSchedPolicy::RoundRobin {
+                priority,
+                quantum_ms,
+            } => {
+                let priority =
+                    RtPriority::new(priority).map_err(|_| crate::ApiError::InvalidInput)?;
+                let quantum_ns = quantum_ms
+                    .checked_mul(1_000_000)
+                    .ok_or(crate::ApiError::InvalidInput)?;
+                SchedulePolicy::round_robin_with_quantum(priority, quantum_ns)
+                    .map_err(|_| crate::ApiError::InvalidInput)
+            }
+        }
+    }
+
+    fn policy_to_ax(policy: SchedulePolicy) -> Result<AxSchedPolicy, crate::ApiError> {
+        match policy {
+            SchedulePolicy::Fair {
+                nice,
+                mode: FairMode::Normal,
+            } => Ok(AxSchedPolicy::Fair { nice: nice.get() }),
+            SchedulePolicy::Fair { .. }
+            | SchedulePolicy::KernelStop
+            | SchedulePolicy::Deadline(_) => Err(crate::ApiError::OperationNotSupported),
+            SchedulePolicy::Fifo { priority } => {
+                Ok(AxSchedPolicy::Fifo { priority: priority.get() })
+            }
+            SchedulePolicy::RoundRobin {
+                priority,
+                quantum_ns,
+            } => {
+                if !quantum_ns.is_multiple_of(1_000_000) {
+                    return Err(crate::ApiError::OperationNotSupported);
+                }
+                Ok(AxSchedPolicy::RoundRobin {
+                    priority: priority.get(),
+                    quantum_ms: quantum_ns / 1_000_000,
+                })
+            }
+        }
+    }
 
     /// A handle to a task.
     pub struct AxTaskHandle {
@@ -34,6 +113,13 @@ cfg_task! {
         /// Returns the task ID.
         pub fn id(&self) -> u64 {
             self.id
+        }
+
+        fn from_thread(inner: ax_runtime::task::thread::ThreadHandle) -> Self {
+            Self {
+                id: inner.id().as_u64(),
+                inner,
+            }
         }
     }
 
@@ -73,10 +159,29 @@ cfg_task! {
     {
         let inner = ax_runtime::thread::builder(name).stack_size(stack_size).spawn(f)
             .unwrap_or_else(|error| panic!("failed to spawn task: {error}"));
-        AxTaskHandle {
-            id: inner.id().as_u64(),
-            inner,
-        }
+        AxTaskHandle::from_thread(inner)
+    }
+
+    /// Spawns a new task whose base scheduling policy is fixed before publication.
+    pub fn ax_spawn_with_policy<F>(
+        f: F,
+        name: alloc::string::String,
+        stack_size: usize,
+        policy: AxSchedPolicy,
+    ) -> crate::ApiResult<AxTaskHandle>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let policy = policy_from_ax(policy)?;
+        let inner = ax_runtime::thread::builder(name)
+            .stack_size(stack_size)
+            .policy(policy)
+            .spawn(f)
+            .map_err(|error| {
+                ax_log::warn!("failed to spawn task: {error}");
+                crate::ApiError::from(error)
+            })?;
+        Ok(AxTaskHandle::from_thread(inner))
     }
 
     #[track_caller]
@@ -86,8 +191,6 @@ cfg_task! {
     }
 
     pub fn ax_set_current_priority(prio: isize) -> crate::ApiResult {
-        use {ax_runtime::task::sched::Nice, ax_runtime::task::sched::SchedulePolicy};
-
         let nice = i8::try_from(prio)
             .ok()
             .and_then(|value| Nice::new(value).ok())
@@ -104,6 +207,25 @@ cfg_task! {
             thread.set_policy(SchedulePolicy::fair(nice, mode)),
             "set current task priority",
         )
+    }
+
+    /// Sets the current task's base scheduling policy.
+    pub fn ax_set_current_policy(policy: AxSchedPolicy) -> crate::ApiResult {
+        let policy = policy_from_ax(policy)?;
+        let thread = task_result(
+            ax_runtime::task::thread::current::current_thread_handle(),
+            "read current task handle",
+        )?;
+        task_result(thread.set_policy(policy), "set current task policy")
+    }
+
+    /// Returns the current task's base scheduling policy.
+    pub fn ax_get_current_policy() -> crate::ApiResult<AxSchedPolicy> {
+        let thread = task_result(
+            ax_runtime::task::thread::current::current_thread_handle(),
+            "read current task handle",
+        )?;
+        policy_to_ax(thread.base_policy())
     }
 
     #[track_caller]
@@ -248,6 +370,119 @@ cfg_task! {
                     ax_runtime::task::thread::TaskError::ThreadCapacity
                 )),
                 ax_io::IoError::WouldBlock
+            );
+        }
+
+        use ax_runtime::task::sched::{FairMode, Nice, RtPriority, SchedulePolicy};
+
+        #[test]
+        fn ax_policy_converts_valid_fair_fifo_and_round_robin() {
+            assert_eq!(
+                policy_from_ax(AxSchedPolicy::Fair { nice: -20 }).unwrap(),
+                SchedulePolicy::fair(Nice::new(-20).unwrap(), FairMode::Normal)
+            );
+            assert_eq!(
+                policy_from_ax(AxSchedPolicy::Fifo { priority: 99 }).unwrap(),
+                SchedulePolicy::fifo(RtPriority::new(99).unwrap())
+            );
+            assert_eq!(
+                policy_from_ax(AxSchedPolicy::RoundRobin {
+                    priority: 42,
+                    quantum_ms: 5,
+                })
+                .unwrap(),
+                SchedulePolicy::round_robin_with_quantum(
+                    RtPriority::new(42).unwrap(),
+                    5_000_000
+                )
+                .unwrap()
+            );
+        }
+
+        #[test]
+        fn ax_policy_rejects_invalid_parameters() {
+            for nice in [-21, 20] {
+                assert_eq!(
+                    policy_from_ax(AxSchedPolicy::Fair { nice }),
+                    Err(crate::ApiError::InvalidInput)
+                );
+            }
+            for priority in [0, 100] {
+                assert_eq!(
+                    policy_from_ax(AxSchedPolicy::Fifo { priority }),
+                    Err(crate::ApiError::InvalidInput)
+                );
+                assert_eq!(
+                    policy_from_ax(AxSchedPolicy::RoundRobin {
+                        priority,
+                        quantum_ms: 1,
+                    }),
+                    Err(crate::ApiError::InvalidInput)
+                );
+            }
+            assert_eq!(
+                policy_from_ax(AxSchedPolicy::RoundRobin {
+                    priority: 1,
+                    quantum_ms: 0,
+                }),
+                Err(crate::ApiError::InvalidInput)
+            );
+            assert_eq!(
+                policy_from_ax(AxSchedPolicy::RoundRobin {
+                    priority: 1,
+                    quantum_ms: u64::MAX,
+                }),
+                Err(crate::ApiError::InvalidInput)
+            );
+        }
+
+        #[test]
+        fn ax_policy_reads_back_supported_core_policies() {
+            assert_eq!(
+                policy_to_ax(SchedulePolicy::fair(
+                    Nice::new(7).unwrap(),
+                    FairMode::Normal
+                )),
+                Ok(AxSchedPolicy::Fair { nice: 7 })
+            );
+            assert_eq!(
+                policy_to_ax(SchedulePolicy::fifo(RtPriority::new(1).unwrap())),
+                Ok(AxSchedPolicy::Fifo { priority: 1 })
+            );
+            assert_eq!(
+                policy_to_ax(
+                    SchedulePolicy::round_robin_with_quantum(
+                        RtPriority::new(50).unwrap(),
+                        7_000_000
+                    )
+                    .unwrap()
+                ),
+                Ok(AxSchedPolicy::RoundRobin {
+                    priority: 50,
+                    quantum_ms: 7,
+                })
+            );
+            assert_eq!(
+                policy_to_ax(
+                    SchedulePolicy::round_robin_with_quantum(
+                        RtPriority::new(50).unwrap(),
+                        1_500_000
+                    )
+                    .unwrap()
+                ),
+                Err(crate::ApiError::OperationNotSupported)
+            );
+        }
+
+        #[test]
+        fn ax_policy_rejects_non_application_policies() {
+            assert_eq!(
+                policy_to_ax(SchedulePolicy::kernel_stop()),
+                Err(crate::ApiError::OperationNotSupported)
+            );
+            assert_eq!(
+                policy_to_ax(SchedulePolicy::fair(Nice::ZERO, FairMode::Batch)),
+                Err(crate::ApiError::OperationNotSupported)
             );
         }
     }

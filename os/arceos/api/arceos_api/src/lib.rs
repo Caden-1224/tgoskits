@@ -94,6 +94,8 @@ pub mod task {
         pub type AxTaskHandle;
         pub type AxWaitQueueHandle;
         pub type AxCpuMask;
+        /// Application-facing scheduling policy.
+        pub type AxSchedPolicy;
         pub type MutexBackend;
     }
 
@@ -125,8 +127,30 @@ pub mod task {
         /// argument of [`ax_exit`]).
         #[track_caller]
         pub fn ax_wait_for_exit(task: AxTaskHandle) -> i32;
+        /// Spawns a new task with a base scheduling policy fixed before publication.
+        ///
+        /// Invalid policy parameters return [`ApiError::InvalidInput`];
+        /// task-creation failures are propagated.
+        pub fn ax_spawn_with_policy(
+            f: impl FnOnce() + Send + 'static,
+            name: alloc::string::String,
+            stack_size: usize,
+            policy: AxSchedPolicy
+        ) -> crate::ApiResult<AxTaskHandle>;
         /// Sets the priority of the current task.
         pub fn ax_set_current_priority(prio: isize) -> crate::ApiResult;
+        /// Sets the scheduling policy of the current task.
+        ///
+        /// Invalid parameters return [`ApiError::InvalidInput`]. A task that
+        /// cannot take the requested policy returns
+        /// [`ApiError::OperationNotSupported`].
+        pub fn ax_set_current_policy(policy: AxSchedPolicy) -> crate::ApiResult;
+        /// Returns the scheduling policy of the current task.
+        ///
+        /// Kernel-only policies, Fair modes, and RoundRobin quanta that
+        /// [`AxSchedPolicy`] cannot represent exactly return
+        /// [`ApiError::OperationNotSupported`].
+        pub fn ax_get_current_policy() -> crate::ApiResult<AxSchedPolicy>;
         /// Sets the cpu affinity of the current task.
         #[track_caller]
         pub fn ax_set_current_affinity(cpumask: AxCpuMask) -> crate::ApiResult;

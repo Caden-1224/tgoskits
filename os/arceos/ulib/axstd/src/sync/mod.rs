@@ -10,4 +10,9 @@ pub use ax_runtime::task::sync::{dump_lockdep_trace, set_lockdep_trace_enabled};
 
 mod mutex;
 
+#[doc(no_inline)]
+pub use ax_runtime::task::sync::{
+    PrioritySemaphore, PrioritySemaphoreError, PriorityWaitQueue, WakePolicy,
+};
+
 pub use self::mutex::{Mutex, MutexGuard}; // never used in IRQ context

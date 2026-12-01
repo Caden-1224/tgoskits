@@ -1,12 +1,13 @@
+#[cfg(not(target_arch = "riscv64"))]
 use core::ptr::NonNull;
 
 use acpi::{AcpiError, Handler, PhysicalMapping, address::AddressSpace, sdt::spcr::Spcr};
+#[cfg(not(target_arch = "riscv64"))]
 use some_serial::ns16550::Ns16550;
 
-use crate::{
-    console::{EarlySerial, EarlySerialRaw},
-    mem::_fixmap_io,
-};
+#[cfg(not(target_arch = "riscv64"))]
+use crate::console::{EarlySerial, EarlySerialRaw};
+use crate::mem::_fixmap_io;
 
 pub(crate) fn acpi_setup_earlycon() -> Result<bool, AcpiError> {
     setup_earlycon_from_spcr()
@@ -65,15 +66,37 @@ fn deal_with_spsr(spsr: &PhysicalMapping<impl Handler, Spcr>) -> Option<()> {
             }
             AddressSpace::SystemMemory => {
                 let mapped = _fixmap_io(base_address.address as _);
-                let mut uart = Ns16550::new_mmio(
-                    NonNull::new(mapped).unwrap(),
-                    clock,
-                    base_address.access_size as _,
-                );
-                uart.open();
-                crate::console::set_earlycon_serial(EarlySerial::new(EarlySerialRaw::Ns16550Mmio(
-                    uart,
-                )));
+                #[cfg(target_arch = "riscv64")]
+                {
+                    use some_serial::ns16550::{MmioLayout, UartVariant};
+                    // Keep the SPCR backend's byte accesses and register spacing.
+                    let stride = usize::from(base_address.access_size).max(1);
+                    let layout = MmioLayout::new(stride, 1).ok()?;
+                    // SAFETY: SPCR identifies the UART. Binding checks page ownership
+                    // before the first register access and retains the mapping.
+                    unsafe {
+                        crate::console::bind_earlycon_ns16550(
+                            base_address.address as usize,
+                            None,
+                            clock,
+                            layout,
+                            UartVariant::Standard,
+                        )
+                    }
+                    .ok()?;
+                }
+                #[cfg(not(target_arch = "riscv64"))]
+                {
+                    let mut uart = Ns16550::new_mmio(
+                        NonNull::new(mapped).unwrap(),
+                        clock,
+                        base_address.access_size as _,
+                    );
+                    uart.open();
+                    crate::console::set_earlycon_serial(EarlySerial::new(
+                        EarlySerialRaw::Ns16550Mmio(uart),
+                    ));
+                }
                 (Some(mapped), true)
             }
             space => {

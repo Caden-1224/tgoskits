@@ -16,6 +16,7 @@ pub fn primary_init_early(params: PrimaryCpuInitInfo) {
     );
 
     crate::fdt::setup_earlycon();
+    #[cfg(not(target_arch = "riscv64"))]
     let _ = crate::acpi::earlycon::acpi_setup_earlycon();
     crate::entropy::capture();
 

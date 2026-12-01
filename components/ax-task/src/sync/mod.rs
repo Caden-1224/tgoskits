@@ -13,6 +13,15 @@ mod local_lock;
 #[cfg(feature = "lockdep")]
 pub(crate) mod lockdep;
 pub(crate) mod mutex;
+#[cfg(feature = "host-test")]
+#[doc(hidden)]
+pub mod priority_order;
+#[cfg(not(feature = "host-test"))]
+mod priority_order;
+mod priority_semaphore;
+mod priority_wait_queue;
+pub use priority_semaphore::{PrioritySemaphore, PrioritySemaphoreError};
+pub use priority_wait_queue::{PriorityWaitQueue, WakePolicy};
 mod rt_rwlock;
 mod rt_spin;
 mod rwsem;

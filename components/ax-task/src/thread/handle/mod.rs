@@ -309,6 +309,14 @@ impl ThreadWakeHandle {
     pub fn thread_id(&self) -> ThreadId {
         self.core.id
     }
+
+    /// Returns the thread's current base scheduling policy.
+    ///
+    /// Priority wait selection uses this to honor a policy change made while
+    /// the thread is blocked.
+    pub fn base_policy(&self) -> SchedulePolicy {
+        self.core.base_policy.load()
+    }
 }
 
 impl ThreadCore {

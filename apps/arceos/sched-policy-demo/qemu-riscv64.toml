@@ -1,0 +1,20 @@
+args = ["-machine", "virt", "-cpu", "rv64", "-m", "512M", "-smp", "1", "-nographic", "-serial", "mon:stdio"]
+uefi = false
+to_bin = false
+fail_regex = ["(?i)\\bpanic(?:ked)?\\b"]
+timeout = 60
+
+[[shell_check_steps]]
+success_regex = ["DEADLINE_MISMATCH_REJECTED=ok"]
+
+[[shell_check_steps]]
+success_regex = ["TASK_ORDER=\\[10, 5, 1\\]"]
+
+[[shell_check_steps]]
+success_regex = ["DEADLINE_POLICY=Deadline"]
+
+[[shell_check_steps]]
+success_regex = ["DEADLINE_TASK_OK"]
+
+[[shell_check_steps]]
+success_regex = ["POLICY_DEMO_OK"]

@@ -257,9 +257,10 @@ impl Drop for PrioritySemaphoreRegistration<'_> {
             break !self.permit_consumed && granted;
         };
         if restore {
-            self.semaphore
-                .up()
-                .expect("a cancelled acquisition must return its reserved permit");
+            // This runs from Drop, possibly while unwinding. A panic here would
+            // turn a recoverable task panic into a process abort; the permit is
+            // already reserved for this waiter, so best-effort return is enough.
+            let _ = self.semaphore.up();
         }
     }
 }

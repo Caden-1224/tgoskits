@@ -87,7 +87,7 @@ impl<W> Default for OrderedWaiters<W> {
 /// The space keeps the scheduler's class order: Fair below RT, RT below
 /// Deadline, and the runtime-only kernel stopper highest. Fair nice values and
 /// POSIX real-time priorities stay ordered inside their class.
-pub(crate) fn priority_from_policy(policy: SchedulePolicy) -> u8 {
+pub fn priority_from_policy(policy: SchedulePolicy) -> u8 {
     const FAIR_LOW: u8 = 0;
     const RT_LOW: u8 = 100;
     const DEADLINE: u8 = 220;
@@ -101,7 +101,7 @@ pub(crate) fn priority_from_policy(policy: SchedulePolicy) -> u8 {
         }
         SchedulePolicy::Fair { nice, mode } => match mode {
             FairMode::Idle => FAIR_LOW,
-            FairMode::Normal | FairMode::Batch => FAIR_LOW + 1 + (nice.get() + 20) as u8,
+            FairMode::Normal | FairMode::Batch => FAIR_LOW + 1 + (19 - nice.get()) as u8,
         },
     }
 }

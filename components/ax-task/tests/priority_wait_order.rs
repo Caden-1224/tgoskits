@@ -3,7 +3,10 @@ extern crate alloc;
 use alloc::rc::Rc;
 use core::cell::Cell;
 
-use ax_task::sync::priority_order::OrderedWaiters;
+use ax_task::{
+    sched::{FairMode, Nice, SchedulePolicy},
+    sync::priority_order::{OrderedWaiters, priority_from_policy},
+};
 
 struct TestWaiter {
     id: &'static str,
@@ -117,4 +120,25 @@ fn fifo_policy_still_takes_the_oldest_waiter() {
     waiters.push(waiter("second", 99));
 
     assert_eq!(waiters.pop_oldest().map(|waiter| waiter.id), Some("first"));
+}
+
+#[test]
+fn fair_nice_values_follow_the_scheduler_priority_order() {
+    let high = priority_from_policy(SchedulePolicy::Fair {
+        nice: Nice::new(-20).unwrap(),
+        mode: FairMode::Normal,
+    });
+    let normal = priority_from_policy(SchedulePolicy::Fair {
+        nice: Nice::ZERO,
+        mode: FairMode::Normal,
+    });
+    let low = priority_from_policy(SchedulePolicy::Fair {
+        nice: Nice::LOWEST,
+        mode: FairMode::Normal,
+    });
+
+    assert!(
+        high > normal && normal > low,
+        "nice must not invert wake order: high={high} normal={normal} low={low}"
+    );
 }

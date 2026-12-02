@@ -1,0 +1,28 @@
+//! Minimal ax-plat platform implementation for QEMU RISC-V virt in bare M-mode.
+//!
+//! This crate owns the first boot slice: the _head/_start entry, boot stack,
+//! BSS clearing, NS16550 console, identity memory map and SiFive test device
+//! poweroff. It has no dependency on OpenSBI or a supervisor-mode runtime.
+//!
+//! The axplat feature compiles the ax-plat trait implementations. axhal
+//! selects this crate for riscv32; the full ArceOS link arrives with the
+//! riscv32 CPU backend and static-platform wiring (tickets 10/11/13). The
+//! standalone qemu-rv32-boot example exercises the same boot path now.
+
+#![no_std]
+
+pub mod config;
+
+#[cfg(target_arch = "riscv32")]
+mod atomic;
+mod boot;
+pub mod console;
+pub mod mem;
+pub mod power;
+pub mod time;
+
+#[cfg(feature = "axplat")]
+mod axplat_impl;
+
+#[cfg(target_arch = "riscv32")]
+pub use boot::rust_entry;

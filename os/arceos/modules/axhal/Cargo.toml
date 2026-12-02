@@ -44,6 +44,9 @@ pmu = ["ax-cpu/pmu"]
 default = []
 ipi = []
 
+[target.'cfg(target_arch = "riscv32")'.dependencies]
+axplat-qemu-riscv32 = { workspace = true, features = ["axplat"] }
+
 [dependencies]
 axbacktrace.workspace = true
 ax-alloc = { workspace = true, optional = true }

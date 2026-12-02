@@ -1,0 +1,38 @@
+[package]
+name = "axplat-qemu-riscv32"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+description = "Minimal ax-plat platform implementation for QEMU RISC-V virt (RV32 M-mode)"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[features]
+default = []
+# Compile the ax-plat trait implementations. The standalone boot example does
+# not need them; ArceOS selects this feature when it links the platform.
+axplat = ["dep:ax-plat"]
+
+[dependencies]
+ax-lazyinit.workspace = true
+ax-plat = { workspace = true, optional = true }
+
+[[example]]
+name = "qemu-rv32-boot"
+path = "examples/qemu-rv32-boot.rs"
+crate-type = ["bin"]
+test = false
+bench = false
+
+[package.metadata.axplat]
+platform = "qemu-riscv32"
+arch = "riscv32"
+crate = "axplat_qemu_riscv32"
+dynamic = false
+
+[[package.metadata.clippy.configurations]]
+name = "riscv32"
+target = "riscv32imac-unknown-none-elf"

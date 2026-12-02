@@ -39,7 +39,8 @@ const MONITOR_TICK_MS: u64 = 20;
 
 struct TaskStats {
     runs: AtomicUsize,
-    run_ns: AtomicU64,
+    /// Wall-clock time from task entry to exit, including time spent preempted.
+    run_wall_ns: AtomicU64,
     wake_latency_ns: AtomicU64,
 }
 
@@ -47,7 +48,7 @@ impl TaskStats {
     const fn new() -> Self {
         Self {
             runs: AtomicUsize::new(0),
-            run_ns: AtomicU64::new(0),
+            run_wall_ns: AtomicU64::new(0),
             wake_latency_ns: AtomicU64::new(0),
         }
     }
@@ -157,10 +158,10 @@ fn worker(shared: Arc<DemoShared>, name: &'static str, index: usize, priority: u
             spin_loop();
         }
         stats.low_busy.store(false, Ordering::Release);
-        task.run_ns
+        task.run_wall_ns
             .fetch_add(entry.elapsed().as_nanos() as u64, Ordering::Relaxed);
     } else {
-        task.run_ns
+        task.run_wall_ns
             .fetch_add(entry.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
         let wake_after = Duration::from_millis(if name == "high" {
@@ -176,7 +177,7 @@ fn worker(shared: Arc<DemoShared>, name: &'static str, index: usize, priority: u
             Ordering::Relaxed,
         );
         stats.record_preemption(name);
-        task.run_ns
+        task.run_wall_ns
             .fetch_add(resumed.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
@@ -236,7 +237,13 @@ fn monitor(shared: Arc<DemoShared>) {
         let deadline = Instant::now() + Duration::from_millis(MONITOR_TICK_MS);
         thread::sleep(Duration::from_millis(MONITOR_TICK_MS));
         tick += 1;
+        let tick_start = Instant::now();
         shared.stats.monitor.runs.fetch_add(1, Ordering::Relaxed);
+        shared
+            .stats
+            .monitor
+            .run_wall_ns
+            .fetch_add(tick_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         shared.stats.monitor.wake_latency_ns.store(
             Instant::now()
                 .saturating_duration_since(deadline)
@@ -264,9 +271,9 @@ fn spawn_worker(
 
 fn print_summary(name: &str, task: &TaskStats) {
     println!(
-        "SUMMARY task={name} runs={} run_ns={} wake_latency_ns={}",
+        "SUMMARY task={name} runs={} run_wall_ns={} wake_latency_ns={}",
         task.runs.load(Ordering::Acquire),
-        task.run_ns.load(Ordering::Acquire),
+        task.run_wall_ns.load(Ordering::Acquire),
         task.wake_latency_ns.load(Ordering::Acquire),
     );
 }
@@ -315,7 +322,7 @@ fn main() {
          low_by_monitor={low_by_monitor}"
     );
     println!(
-        "SWITCHES total={}",
+        "TASK_RUNS total={}",
         stats.high.runs.load(Ordering::Acquire)
             + stats.mid.runs.load(Ordering::Acquire)
             + stats.low.runs.load(Ordering::Acquire)

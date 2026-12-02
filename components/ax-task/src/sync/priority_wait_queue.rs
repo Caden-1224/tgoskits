@@ -2,7 +2,7 @@
 
 use alloc::sync::Arc;
 use core::{
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     time::Duration,
 };
 
@@ -42,7 +42,7 @@ pub enum WakePolicy {
 pub struct PriorityWaitQueue {
     policy: WakePolicy,
     waiters: PreemptTicketLock<OrderedWaiters<Arc<PriorityWaiter>>>,
-    notification_generation: AtomicU64,
+    notification_generation: AtomicU32,
 }
 
 struct PriorityWaiter {
@@ -80,7 +80,7 @@ impl PriorityWaitQueue {
         Self {
             policy,
             waiters: PreemptTicketLock::new(OrderedWaiters::new()),
-            notification_generation: AtomicU64::new(0),
+            notification_generation: AtomicU32::new(0),
         }
     }
 

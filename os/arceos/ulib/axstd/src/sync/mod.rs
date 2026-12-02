@@ -12,7 +12,8 @@ mod mutex;
 
 #[doc(no_inline)]
 pub use ax_runtime::task::sync::{
-    PrioritySemaphore, PrioritySemaphoreError, PriorityWaitQueue, WakePolicy,
+    PrioritySemaphore, PrioritySemaphoreError, PriorityWaitQueue, Queue, QueueError, WakePolicy,
 };
+pub use ax_runtime::task::thread::TaskError;
 
 pub use self::mutex::{Mutex, MutexGuard}; // never used in IRQ context

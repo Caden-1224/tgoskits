@@ -182,3 +182,51 @@ fn queue_drop_releases_unconsumed_elements() {
     }
     assert_eq!(drops.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn queue_try_paths_handoff_between_host_threads_preserves_fifo() {
+    use std::{
+        sync::{Arc, mpsc},
+        thread,
+    };
+
+    // Host threads stand in for the ISR producer / task consumer wiring; real
+    // hard-IRQ entry and wake ordering remain QEMU / P4 checks.
+    const ITEMS: u32 = 64;
+    let queue: Arc<ax_task::sync::Queue<u32, 1>> = Arc::new(ax_task::sync::Queue::new());
+    let (announce, announced) = mpsc::sync_channel(0);
+
+    thread::scope(|scope| {
+        let producer_queue = Arc::clone(&queue);
+        let announce = announce.clone();
+        scope.spawn(move || {
+            for value in 0..ITEMS {
+                loop {
+                    match producer_queue.try_send_from_isr(value) {
+                        Ok(()) => break,
+                        Err(ax_task::sync::QueueError::Full) => thread::yield_now(),
+                        Err(error) => panic!("unexpected try-send error: {error:?}"),
+                    }
+                }
+                // Rendezvous: the consumer has received the announcement and
+                // will drain the slot before the next send can succeed.
+                announce
+                    .send(())
+                    .expect("consumer must receive every announcement");
+            }
+        });
+
+        let consumer_queue = Arc::clone(&queue);
+        scope.spawn(move || {
+            for expected in 0..ITEMS {
+                announced.recv().expect("producer must announce every item");
+                match consumer_queue.try_recv_from_isr() {
+                    Ok(value) => assert_eq!(value, expected),
+                    Err(error) => panic!("unexpected try-receive error: {error:?}"),
+                }
+            }
+        });
+    });
+
+    assert!(queue.is_empty());
+}

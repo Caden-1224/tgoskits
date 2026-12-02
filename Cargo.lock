@@ -1105,6 +1105,7 @@ dependencies = [
  "ax-sync",
  "axbacktrace",
  "axplat-dyn",
+ "axplat-qemu-riscv32",
  "cfg-if",
  "cpu-local",
  "fdt-parser",
@@ -1654,6 +1655,14 @@ dependencies = [
  "someboot",
  "somehal",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "axplat-qemu-riscv32"
+version = "0.1.0"
+dependencies = [
+ "ax-lazyinit",
+ "ax-plat",
 ]
 
 [[package]]

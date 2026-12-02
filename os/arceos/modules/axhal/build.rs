@@ -6,6 +6,7 @@ const SELECTED_PLATFORM_NAME: &str = "selected_platform.rs";
 const BUILD_INFO_NAME: &str = "build_info.rs";
 const PLATFORM_CRATE_ENV: &str = "AX_PLATFORM_CRATE";
 const DEFAULT_PLATFORM_CRATE: &str = "axplat_dyn";
+const DEFAULT_RISCV32_PLATFORM_CRATE: &str = "axplat_qemu_riscv32";
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let kernel_tls = std::env::var_os("CARGO_FEATURE_TLS").is_some()
@@ -25,10 +26,18 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
 fn gen_selected_platform() -> Result<()> {
     let crate_name =
-        env::var(PLATFORM_CRATE_ENV).unwrap_or_else(|_| DEFAULT_PLATFORM_CRATE.to_string());
+        env::var(PLATFORM_CRATE_ENV).unwrap_or_else(|_| default_platform_crate().to_string());
     let content = selected_platform_source(&crate_name);
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     fs::write(out_dir.join(SELECTED_PLATFORM_NAME), content)
+}
+
+fn default_platform_crate() -> &'static str {
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("riscv32") {
+        DEFAULT_RISCV32_PLATFORM_CRATE
+    } else {
+        DEFAULT_PLATFORM_CRATE
+    }
 }
 
 fn selected_platform_source(crate_name: &str) -> String {

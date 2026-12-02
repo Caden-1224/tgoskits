@@ -388,3 +388,14 @@ uboot_config = "configs/uboot-aarch64.toml"
     assert_eq!(snapshot.qemu.qemu_config, None);
     assert_eq!(snapshot.uboot.uboot_config, None);
 }
+
+#[test]
+fn riscv32_is_recognized_as_a_bare_only_architecture() {
+    assert_eq!(
+        arch_for_target_checked(ax_config::boards::TARGET_RISCV32).unwrap(),
+        "riscv32"
+    );
+    assert_eq!(default_rootfs_image_for_arch("riscv32"), None);
+    assert!(cross_compile_spec_for_arch_checked("riscv32").is_err());
+    assert!(linux_qemu_spec_for_arch_checked("riscv32").is_err());
+}

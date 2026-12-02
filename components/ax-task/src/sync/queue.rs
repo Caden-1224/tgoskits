@@ -11,6 +11,20 @@
 //! Blocking waiters are stack-owned records published through the queue's
 //! fixed per-side slot. The producer/consumer publication protocol never
 //! allocates and never takes a sleeping lock.
+//!
+//! # Lock ordering and ISR safety
+//!
+//! The producer and consumer locks are independent and are never held
+//! together: `try_push` holds only `producer_lock`, `try_pop` holds only
+//! `consumer_lock`, and `close` holds neither. A wait-slot notification is
+//! always issued after the queue lock guard has been dropped. That
+//! notification may take the scheduler's IRQ-safe runqueue locks through
+//! `ThreadWakeHandle::wake`, but it never takes a sleeping lock. Callers must
+//! not hold a queue lock while calling a blocking API.
+//!
+//! `try_send_from_isr` and `try_recv_from_isr` never sleep, allocate, print,
+//! or invoke user callbacks. They may briefly spin on the per-side IRQ-save
+//! raw lock, whose holder cannot be preempted locally while holding it.
 
 use core::{
     cell::UnsafeCell,
@@ -155,8 +169,11 @@ impl<T, const N: usize> Queue<T, N> {
 
     /// Pushes one element if a slot is free.
     ///
-    /// This is the ISR-safe producer path: it never blocks, allocates, or
-    /// wakes multiple waiters.
+    /// This is the ISR-safe producer path: it never sleeps, allocates, prints,
+    /// or wakes more than the single consumer waiter. It may briefly spin on
+    /// the producer-side IRQ-save raw lock, whose holder cannot be preempted
+    /// locally while holding it. Returns `QueueError::Full` when no slot is
+    /// free and `QueueError::Closed` after `close`.
     pub fn try_send_from_isr(&self, item: T) -> Result<(), QueueError> {
         if self.is_closed() {
             return Err(QueueError::Closed);
@@ -166,9 +183,10 @@ impl<T, const N: usize> Queue<T, N> {
 
     /// Pops one element if one is queued.
     ///
-    /// This is the ISR-safe consumer path: it never blocks, allocates, or
-    /// takes a sleeping lock. It drains elements from a closed queue and
-    /// returns Closed once an empty closed queue is observed.
+    /// This is the ISR-safe consumer path: it never sleeps, allocates, prints,
+    /// or takes a sleeping lock. It may briefly spin on the consumer-side
+    /// IRQ-save raw lock. It drains elements from a closed queue and returns
+    /// `QueueError::Closed` once an empty closed queue is observed.
     pub fn try_recv_from_isr(&self) -> Result<T, QueueError> {
         match self.try_pop_notifying() {
             Err(QueueError::Empty) if self.is_closed() => Err(QueueError::Closed),
@@ -266,7 +284,8 @@ impl<T, const N: usize> Queue<T, N> {
     /// Closes the queue and wakes both blocked sides.
     ///
     /// Later sends fail with QueueError::Closed; receives drain any elements
-    /// already queued and then fail with Closed.
+    /// already queued and then fail with Closed. This takes no queue lock and
+    /// is safe to call while either side is blocked.
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.recv_wait.notify();

@@ -27,6 +27,13 @@ crate-type = ["bin"]
 test = false
 bench = false
 
+[[example]]
+name = "qemu-rv32-tick"
+path = "examples/qemu-rv32-tick.rs"
+crate-type = ["bin"]
+test = false
+bench = false
+
 [package.metadata.axplat]
 platform = "qemu-riscv32"
 arch = "riscv32"

@@ -20,6 +20,8 @@ pub mod console;
 pub mod mem;
 pub mod power;
 pub mod time;
+#[cfg(target_arch = "riscv32")]
+pub mod trap;
 
 #[cfg(feature = "axplat")]
 mod axplat_impl;

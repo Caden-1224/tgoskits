@@ -75,7 +75,15 @@ fn write_mtimecmp(ticks: u64) {
 /// the current counter value; the trait contract forbids leaving a stale event
 /// armed.
 pub fn set_oneshot(deadline_ns: u64) {
-    let ticks = nanos_to_ticks(deadline_ns).max(current_ticks().saturating_add(1));
+    set_oneshot_ticks(nanos_to_ticks(deadline_ns));
+}
+
+/// Programs an absolute CLINT tick deadline.
+///
+/// An already elapsed or sub-resolution deadline is clamped to one tick after
+/// the current counter value.
+pub fn set_oneshot_ticks(ticks: u64) {
+    let ticks = ticks.max(current_ticks().saturating_add(1));
     write_mtimecmp(ticks);
 }
 

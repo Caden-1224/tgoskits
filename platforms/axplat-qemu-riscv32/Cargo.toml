@@ -20,6 +20,10 @@ axplat = ["dep:ax-plat"]
 ax-lazyinit.workspace = true
 ax-plat = { workspace = true, optional = true }
 
+[dev-dependencies]
+ax-cpu = { workspace = true, features = ["context"] }
+cpu-local.workspace = true
+
 [[example]]
 name = "qemu-rv32-boot"
 path = "examples/qemu-rv32-boot.rs"
@@ -30,6 +34,13 @@ bench = false
 [[example]]
 name = "qemu-rv32-tick"
 path = "examples/qemu-rv32-tick.rs"
+crate-type = ["bin"]
+test = false
+bench = false
+
+[[example]]
+name = "qemu-rv32-sched"
+path = "examples/qemu-rv32-sched.rs"
 crate-type = ["bin"]
 test = false
 bench = false

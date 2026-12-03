@@ -1661,8 +1661,10 @@ dependencies = [
 name = "axplat-qemu-riscv32"
 version = "0.1.0"
 dependencies = [
+ "ax-cpu",
  "ax-lazyinit",
  "ax-plat",
+ "cpu-local",
 ]
 
 [[package]]

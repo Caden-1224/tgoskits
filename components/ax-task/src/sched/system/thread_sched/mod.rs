@@ -54,6 +54,41 @@ pub(crate) struct ThreadSchedCell {
 }
 
 impl ThreadSchedCell {
+    /// Creates the scheduler cell used by the host-test execution model.
+    ///
+    /// Test threads never enter the real runqueue; the cell exists so synthetic
+    /// `ThreadCore` handles can expose a policy and lifecycle to the
+    /// synchronization primitives under test.
+    #[cfg(feature = "host-test")]
+    pub(crate) fn new_host_test(id: ThreadId, policy: SchedulePolicy) -> Result<Self, TaskError> {
+        let deadline_server = DeadlineServer::unbound()?;
+        let entity = SchedulingEntity::new_with_deadline_server(
+            policy,
+            crate::runtime::config::NORMALIZED_FAIR_SLICE_NS,
+            0,
+            deadline_server.clone(),
+        );
+        let affinity = Arc::new(CpuSet::try_all(1)?);
+        Self::new(
+            id,
+            ThreadSchedInit {
+                policy: ThreadPolicyInit { policy, entity },
+                placement: ThreadPlacementInit {
+                    initial_cpu: CpuId::new(0),
+                    affinity,
+                },
+                deadline: ThreadDeadlineInit {
+                    server: deadline_server,
+                    reservation_scaled: 0,
+                },
+                runtime: ThreadRuntimeInit {
+                    context: ExecutionContextHandle::NONE,
+                    address_space: AddressSpaceHandle::NONE,
+                },
+            },
+        )
+    }
+
     pub(super) fn new(id: ThreadId, init: ThreadSchedInit) -> Result<Self, TaskError> {
         let (state, active) = ThreadSchedState::new(init)?;
         let lifecycle = alloc::sync::Arc::clone(&state.lifecycle);

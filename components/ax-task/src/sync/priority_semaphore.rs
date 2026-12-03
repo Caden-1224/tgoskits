@@ -264,3 +264,6 @@ impl Drop for PrioritySemaphoreRegistration<'_> {
         }
     }
 }
+
+#[cfg(all(test, not(miri)))]
+mod loom_models;

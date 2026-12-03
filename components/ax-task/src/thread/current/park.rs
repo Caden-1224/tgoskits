@@ -1,6 +1,8 @@
 use alloc::sync::Arc;
 use core::num::NonZeroU64;
 
+#[cfg(not(feature = "host-test"))]
+use crate::{runtime::lock::PreemptScope, thread::ParkPrepare};
 use crate::{
     runtime::{
         TaskSystem,
@@ -9,7 +11,6 @@ use crate::{
             runtime_task_system,
         },
         cpu::CpuLocal,
-        lock::PreemptScope,
         service::SchedulerTickMode,
         switch::{RuntimeScheduleOrigin, RuntimeSchedulerEntry, dispatch::execute_switch_plan},
         task_runtime,
@@ -19,7 +20,7 @@ use crate::{
         system::{DeadlineBaseGuardSource, SchedulerDeadlineDerivationSource},
     },
     thread::{
-        ParkCommit, ParkPrepare, TaskError, ThreadCore, ThreadId, ThreadWakeHandle,
+        ParkCommit, TaskError, ThreadCore, ThreadId, ThreadWakeHandle,
         current::{BlockingPermit, acquire_blocking_permit, current_thread_core_arc},
     },
     time::{MonotonicDeadline, MonotonicInstant, queue::TaskDeadlineKind},
@@ -78,9 +79,29 @@ impl CurrentParkPublication {
 pub struct PreparedCurrentPark {
     thread: Arc<ThreadCore>,
     ticket: Option<crate::thread::ParkTicket>,
-    // Reuse the validated runtime owner through schedule-out. Looking it up
-    // again at commit repeats registry and handle checks on the futex hot path.
-    system: &'static TaskSystem,
+    /// The single owner that will resume this park attempt.
+    target: ParkTarget,
+}
+
+/// Exclusive backend of one prepared park.
+///
+/// The production scheduler parks through the runtime's task system; host
+/// tests park the calling OS thread. Making the choice an enum keeps the two
+/// states exclusive instead of pairing optional fields.
+#[derive(Debug)]
+enum ParkTarget {
+    /// Reuse the validated runtime owner through schedule-out. Looking it up
+    /// again at commit repeats registry and handle checks on the futex hot path.
+    /// Host builds cannot construct this variant because they have no task
+    /// system. It stays compiled so the production park tail keeps type
+    /// checking and keeps the deadline helpers referenced; the alternative
+    /// (`cfg`-gating the whole runtime tail) would instead dead-code the
+    /// production deadline machinery in host builds.
+    #[cfg_attr(feature = "host-test", allow(dead_code))]
+    Runtime(&'static TaskSystem),
+    /// Synthetic park used only by host tests.
+    #[cfg(feature = "host-test")]
+    Host(crate::testing::HostPark),
 }
 
 /// Terminal scheduler information returned after a prepared park resumes.
@@ -126,6 +147,16 @@ impl CurrentParkResume {
 }
 
 impl PreparedCurrentPark {
+    /// Creates one synthetic park for the host-test execution model.
+    #[cfg(feature = "host-test")]
+    pub(crate) fn host(thread: Arc<ThreadCore>) -> Self {
+        Self {
+            thread,
+            ticket: None,
+            target: ParkTarget::Host(crate::testing::HostPark::new()),
+        }
+    }
+
     /// Returns the generation-bearing scheduler identity being parked.
     pub fn thread_id(&self) -> ThreadId {
         self.thread.id()
@@ -141,13 +172,23 @@ impl PreparedCurrentPark {
 
     /// Returns this park attempt's monotonically increasing generation.
     pub fn generation(&self) -> u64 {
-        self.ticket()
-            .expect("prepared park ticket remains owned")
-            .generation()
+        match &self.target {
+            #[cfg(feature = "host-test")]
+            ParkTarget::Host(_) => 0,
+            ParkTarget::Runtime(_) => self
+                .ticket()
+                .expect("prepared park ticket remains owned")
+                .generation(),
+        }
     }
 
     /// Arms an absolute deadline in the runtime's finite monotonic domain.
     pub fn arm_deadline(&mut self, deadline: MonotonicDeadline) -> Result<(), TaskError> {
+        #[cfg(feature = "host-test")]
+        if let ParkTarget::Host(host) = &mut self.target {
+            host.arm_deadline(deadline);
+            return Ok(());
+        }
         let ticket = self
             .ticket
             .as_mut()
@@ -157,45 +198,69 @@ impl PreparedCurrentPark {
 
     /// Commits the scheduler park and returns after this thread is runnable again.
     pub fn commit(mut self) -> Result<CurrentParkResume, TaskError> {
-        let mut ticket = self
-            .ticket
-            .take()
-            .expect("prepared park ticket remains owned");
-        let generation = ticket.generation();
-        let deadline_armed = ticket.has_deadline();
-        let disposition =
-            match commit_current_park_with_system(self.system, &self.thread, &mut ticket) {
-                Ok(disposition) => disposition,
-                Err(error) => {
-                    let deadline_result = cancel_current_park_deadline(&self.thread, &mut ticket);
-                    if cancel_current_park(&self.thread, &mut ticket).is_err() {
-                        task_runtime::fatal_invariant(
-                            0x5041_0002,
-                            self.thread.id().as_u64() as usize,
-                        );
-                    }
-                    let _cancelled = deadline_result?;
-                    return Err(error);
-                }
+        #[cfg(feature = "host-test")]
+        if let ParkTarget::Host(host) = &mut self.target {
+            let deadline_expired = host.commit();
+            return Ok(CurrentParkResume {
+                generation: 0,
+                deadline_expired,
+                disposition: CurrentParkDisposition::BlockedAndResumed,
+            });
+        }
+        {
+            let mut ticket = self
+                .ticket
+                .take()
+                .expect("prepared park ticket remains owned");
+            let generation = ticket.generation();
+            let deadline_armed = ticket.has_deadline();
+            let system = match &self.target {
+                ParkTarget::Runtime(system) => *system,
+                #[cfg(feature = "host-test")]
+                ParkTarget::Host(_) => unreachable!("host-test park is committed above"),
             };
-        let deadline_cancelled = cancel_current_park_deadline(&self.thread, &mut ticket)?;
-        Ok(CurrentParkResume {
-            generation,
-            deadline_expired: deadline_armed && !deadline_cancelled,
-            disposition,
-        })
+            let disposition =
+                match commit_current_park_with_system(system, &self.thread, &mut ticket) {
+                    Ok(disposition) => disposition,
+                    Err(error) => {
+                        let deadline_result =
+                            cancel_current_park_deadline(&self.thread, &mut ticket);
+                        if cancel_current_park(&self.thread, &mut ticket).is_err() {
+                            task_runtime::fatal_invariant(
+                                0x5041_0002,
+                                self.thread.id().as_u64() as usize,
+                            );
+                        }
+                        let _cancelled = deadline_result?;
+                        return Err(error);
+                    }
+                };
+            let deadline_cancelled = cancel_current_park_deadline(&self.thread, &mut ticket)?;
+            Ok(CurrentParkResume {
+                generation,
+                deadline_expired: deadline_armed && !deadline_cancelled,
+                disposition,
+            })
+        }
     }
 
     /// Cancels this transaction without blocking the current thread.
     pub fn cancel(mut self) -> Result<(), TaskError> {
-        let mut ticket = self
-            .ticket
-            .take()
-            .expect("prepared park ticket remains owned");
-        let deadline_result = cancel_current_park_deadline(&self.thread, &mut ticket);
-        let park_result = cancel_current_park(&self.thread, &mut ticket);
-        let _cancelled = deadline_result?;
-        park_result
+        #[cfg(feature = "host-test")]
+        if let ParkTarget::Host(host) = &mut self.target {
+            host.cancel();
+            return Ok(());
+        }
+        {
+            let mut ticket = self
+                .ticket
+                .take()
+                .expect("prepared park ticket remains owned");
+            let deadline_result = cancel_current_park_deadline(&self.thread, &mut ticket);
+            let park_result = cancel_current_park(&self.thread, &mut ticket);
+            let _cancelled = deadline_result?;
+            park_result
+        }
     }
 
     fn ticket(&self) -> Option<&crate::thread::ParkTicket> {
@@ -246,21 +311,31 @@ pub fn begin_current_park_with_preempt_guard() -> Result<CurrentParkPublication,
 pub(crate) fn begin_current_park_with_permit(
     _permit: &BlockingPermit,
 ) -> Result<CurrentParkStart, TaskError> {
-    let system = runtime_task_system()?;
-    // `current` is migration-stable only while task preemption is disabled.
-    // Keep this lighter than the CPU/rq owner protocol: the pin exists solely
-    // to make the independent task_cpu/on_rq and on_cpu publications one
-    // current-task observation before PARKING becomes visible.
-    let _current_pin = PreemptScope::enter();
-    let thread = current_thread_core_arc()?;
-    let prepare = system.prepare_current_park(&thread);
-    match prepare? {
-        ParkPrepare::Notified => Ok(CurrentParkStart::Notified),
-        ParkPrepare::Prepared(ticket) => Ok(CurrentParkStart::Prepared(PreparedCurrentPark {
+    #[cfg(feature = "host-test")]
+    {
+        let thread = current_thread_core_arc()?;
+        Ok(CurrentParkStart::Prepared(PreparedCurrentPark::host(
             thread,
-            ticket: Some(ticket),
-            system,
-        })),
+        )))
+    }
+    #[cfg(not(feature = "host-test"))]
+    {
+        let system = runtime_task_system()?;
+        // `current` is migration-stable only while task preemption is disabled.
+        // Keep this lighter than the CPU/rq owner protocol: the pin exists solely
+        // to make the independent task_cpu/on_rq and on_cpu publications one
+        // current-task observation before PARKING becomes visible.
+        let _current_pin = PreemptScope::enter();
+        let thread = current_thread_core_arc()?;
+        let prepare = system.prepare_current_park(&thread);
+        match prepare? {
+            ParkPrepare::Notified => Ok(CurrentParkStart::Notified),
+            ParkPrepare::Prepared(ticket) => Ok(CurrentParkStart::Prepared(PreparedCurrentPark {
+                thread,
+                ticket: Some(ticket),
+                target: ParkTarget::Runtime(system),
+            })),
+        }
     }
 }
 

@@ -3,6 +3,8 @@
 use alloc::sync::Arc;
 use core::marker::PhantomData;
 
+#[cfg(not(feature = "host-test"))]
+use crate::runtime::context::runtime_task_system;
 pub use crate::{
     runtime::switch::dispatch::{
         ExitPermit, commit_current_exit, exit_current_thread, prepare_current_exit,
@@ -19,10 +21,7 @@ pub use crate::{
 };
 use crate::{
     runtime::{
-        context::{
-            RuntimeSchedulerFrameGuard, runtime_current_cpu_mut, runtime_task_system,
-            validate_schedule_context,
-        },
+        context::{RuntimeSchedulerFrameGuard, runtime_current_cpu_mut, validate_schedule_context},
         switch::{RuntimeScheduleOrigin, RuntimeSchedulerEntry, dispatch::execute_switch_plan},
         task_runtime,
     },
@@ -40,19 +39,29 @@ use crate::{
 /// [`TaskError::CpuOwnerBorrowed`] for a reentrant owner query, or
 /// [`TaskError::NoRunnableThread`] before a current thread is installed.
 pub fn current_thread_handle() -> Result<ThreadHandle, TaskError> {
-    #[cfg(feature = "qperf-metrics")]
-    crate::diagnostics::counters::record_current_thread_handle_query();
-    let publication = current_thread_publication()?;
-    // SAFETY: the scheduler retains the executing task's owner-side Arc across
-    // preemption and migration until this synchronous operation returns.
-    unsafe { publication.acquire_handle() }
+    #[cfg(feature = "host-test")]
+    return crate::testing::current_handle();
+    #[cfg(not(feature = "host-test"))]
+    {
+        #[cfg(feature = "qperf-metrics")]
+        crate::diagnostics::counters::record_current_thread_handle_query();
+        let publication = current_thread_publication()?;
+        // SAFETY: the scheduler retains the executing task's owner-side Arc across
+        // preemption and migration until this synchronous operation returns.
+        unsafe { publication.acquire_handle() }
+    }
 }
 
 /// Returns the generation-bearing identity of the calling scheduler thread.
 #[inline(always)]
 pub fn current_thread_id() -> Result<ThreadId, TaskError> {
-    let identity = current_thread_identity()?;
-    Ok(ThreadId::from_parts(identity.slot, identity.generation))
+    #[cfg(feature = "host-test")]
+    return crate::testing::current_handle().map(|handle| handle.id());
+    #[cfg(not(feature = "host-test"))]
+    {
+        let identity = current_thread_identity()?;
+        Ok(ThreadId::from_parts(identity.slot, identity.generation))
+    }
 }
 
 /// Captures the scheduler thread executing this task context.
@@ -61,6 +70,7 @@ pub fn current_thread_token() -> Result<CurrentThreadToken, TaskError> {
     Ok(CurrentThreadToken::new(current_thread_id()?))
 }
 
+#[cfg(not(feature = "host-test"))]
 #[inline(always)]
 pub(crate) fn current_thread_identity()
 -> Result<crate::runtime::switch::ThreadIdentityV1, TaskError> {
@@ -80,6 +90,7 @@ pub(crate) fn current_thread_identity()
     Err(TaskError::NoRunnableThread)
 }
 
+#[cfg(not(feature = "host-test"))]
 pub(crate) fn current_thread_publication()
 -> Result<crate::runtime::switch::CurrentThreadPublication, TaskError> {
     let publication = task_runtime::current_thread_publication();
@@ -102,11 +113,16 @@ pub(crate) fn current_thread_publication()
 }
 
 pub(crate) fn current_thread_core_arc() -> Result<Arc<ThreadCore>, TaskError> {
-    let publication = current_thread_publication()?;
-    // SAFETY: the runtime publication belongs to this architecture context.
-    // The returned Arc is scheduler-internal and remains in the synchronous
-    // current-thread operation; it does not acquire an external lease.
-    unsafe { publication.acquire_scheduler_core() }
+    #[cfg(feature = "host-test")]
+    return crate::testing::current_core();
+    #[cfg(not(feature = "host-test"))]
+    {
+        let publication = current_thread_publication()?;
+        // SAFETY: the runtime publication belongs to this architecture context.
+        // The returned Arc is scheduler-internal and remains in the synchronous
+        // current-thread operation; it does not acquire an external lease.
+        unsafe { publication.acquire_scheduler_core() }
+    }
 }
 
 /// Validates that the caller may publish a waiter or block its current thread.
@@ -114,7 +130,12 @@ pub(crate) fn current_thread_core_arc() -> Result<Arc<ThreadCore>, TaskError> {
 /// Sleeping synchronization primitives should call this before changing any
 /// waiter, owner, donation, or thread-lifecycle state.
 pub fn validate_blocking_context() -> Result<(), TaskError> {
-    acquire_blocking_permit().map(|_| ())
+    #[cfg(feature = "host-test")]
+    return crate::testing::validate_blocking_context();
+    #[cfg(not(feature = "host-test"))]
+    {
+        acquire_blocking_permit().map(|_| ())
+    }
 }
 
 /// RT-lock contention may schedule inside another RT critical section.

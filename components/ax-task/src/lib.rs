@@ -23,3 +23,10 @@ pub mod thread;
 pub mod diagnostics;
 pub mod sched;
 pub mod time;
+
+#[cfg(feature = "host-test")]
+#[doc(hidden)]
+pub mod testing;
+
+#[cfg(feature = "host-test")]
+mod host_test_provider;

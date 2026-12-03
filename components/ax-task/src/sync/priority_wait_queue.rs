@@ -339,3 +339,6 @@ fn assert_task_context_notification() {
         "PriorityWaitQueue notification is task-context-only; use IrqWaitCell from hard IRQ"
     );
 }
+
+#[cfg(all(test, not(miri)))]
+mod loom_models;

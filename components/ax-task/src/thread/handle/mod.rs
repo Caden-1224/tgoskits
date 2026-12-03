@@ -285,6 +285,11 @@ impl ThreadWakeHandle {
     /// This IRQ-safe operation may acquire the thread scheduler lock and the
     /// selected CPU's raw runqueue lock.
     pub fn wake(&self) -> WakeResult {
+        #[cfg(feature = "host-test")]
+        {
+            crate::testing::wake_thread(self.thread_id())
+        }
+        #[cfg(not(feature = "host-test"))]
         self.core.wake(WakeIntent::Normal)
     }
 
@@ -541,6 +546,27 @@ pub(crate) struct ThreadCoreInit {
 }
 
 impl ThreadCore {
+    /// Builds a synthetic thread for the host-test execution model.
+    #[cfg(feature = "host-test")]
+    pub(crate) fn new_host_test(
+        id: ThreadId,
+        policy: SchedulePolicy,
+    ) -> Result<Arc<Self>, TaskError> {
+        let sched = Arc::new(ThreadSchedCell::new_host_test(id, policy)?);
+        let core = Self::new(ThreadCoreInit {
+            id,
+            policy,
+            sched,
+            extension: None,
+            execution: None,
+            scheduler_tick_cpu_time: None,
+            scheduler_tick_work: None,
+            membarrier_identity: AddressSpaceMembarrierId::NONE,
+            task_work: None,
+        })?;
+        Ok(Arc::new(core))
+    }
+
     pub(crate) fn new(init: ThreadCoreInit) -> Result<Self, TaskError> {
         let ThreadCoreInit {
             id,

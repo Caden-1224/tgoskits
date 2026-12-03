@@ -425,6 +425,7 @@ impl CurrentThreadPublication {
     /// The runtime must have copied the publication from the architecture-
     /// selected current task context. The scheduler must retain that thread's
     /// owner-side `Arc` while the caller can execute or resume this operation.
+    #[cfg(not(feature = "host-test"))]
     pub(crate) unsafe fn acquire_handle(
         self,
     ) -> Result<crate::thread::ThreadHandle, crate::thread::TaskError> {
@@ -444,6 +445,7 @@ impl CurrentThreadPublication {
     /// The runtime must have copied the publication from the architecture-
     /// selected current task context. The scheduler must retain that thread's
     /// owner-side `Arc` while the caller can execute or resume this operation.
+    #[cfg(not(feature = "host-test"))]
     pub(crate) unsafe fn acquire_scheduler_core(
         self,
     ) -> Result<Arc<crate::thread::ThreadCore>, crate::thread::TaskError> {

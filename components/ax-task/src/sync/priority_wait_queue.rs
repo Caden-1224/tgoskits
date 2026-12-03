@@ -34,8 +34,9 @@ pub enum WakePolicy {
 ///
 /// This is an independent type: the existing FIFO [`crate::sync::WaitQueue`]
 /// and [`crate::sync::Semaphore`] are intentionally unchanged. Waiter
-/// membership, timeout removal, and notification all use one queue lock, so a
-/// timed-out waiter can never consume a later notification.
+/// membership, timeout removal, and notification all use one queue lock, and
+/// selection skips waiters whose deadline already passed while they were still
+/// queued, so a timed-out waiter can never consume a later notification.
 ///
 /// Conditions passed to the `wait_until*` methods must be side-effect free:
 /// they may be evaluated more than once without an external state lock.
@@ -48,6 +49,9 @@ pub struct PriorityWaitQueue {
 struct PriorityWaiter {
     wake: ThreadWakeHandle,
     notified: AtomicBool,
+    /// Absolute deadline this waiter was parked with, if any. Selection reads
+    /// it to keep an already elapsed wait from consuming a notification.
+    deadline: Option<MonotonicDeadline>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +70,15 @@ struct PriorityWaitRegistration<'a> {
 impl PriorityWaiter {
     fn current_priority(&self) -> u8 {
         priority_from_policy(self.wake.base_policy())
+    }
+
+    /// Returns whether this waiter's deadline passed before it could be
+    /// selected. Such a waiter keeps waiting for its own deadline wakeup, which
+    /// reports the timeout; handing it the notification would report success
+    /// after the deadline.
+    fn expired(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| task_runtime::monotonic_now().reached(deadline))
     }
 }
 
@@ -199,6 +212,10 @@ impl PriorityWaitQueue {
 
     /// Selects and wakes one waiter according to this queue's wake policy.
     ///
+    /// Waiters whose deadline already elapsed are dropped from the queue
+    /// without being selected, so a notification is never delivered after its
+    /// receiver's timeout.
+    ///
     /// # Panics
     ///
     /// Panics in hard IRQ context. IRQ producers must use
@@ -208,10 +225,7 @@ impl PriorityWaitQueue {
         let waiter = {
             let mut waiters = self.waiters.lock();
             self.bump_notification_generation();
-            let waiter = match self.policy {
-                WakePolicy::Fifo => waiters.pop_oldest(),
-                WakePolicy::Priority => waiters.pop_highest_by(|waiter| waiter.current_priority()),
-            };
+            let waiter = self.pop_live_waiter(&mut waiters);
             if let Some(waiter) = &waiter {
                 waiter.notified.store(true, Ordering::Release);
             }
@@ -225,7 +239,10 @@ impl PriorityWaitQueue {
         }
     }
 
-    /// Wakes every waiter in wake-policy order.
+    /// Wakes every live waiter in wake-policy order.
+    ///
+    /// Waiters whose deadline already elapsed are dropped from the queue
+    /// without being selected, exactly as in [`Self::notify_one`].
     ///
     /// # Panics
     ///
@@ -237,16 +254,7 @@ impl PriorityWaitQueue {
             let mut waiters = self.waiters.lock();
             self.bump_notification_generation();
             let mut drained = alloc::vec::Vec::new();
-            loop {
-                let waiter = match self.policy {
-                    WakePolicy::Fifo => waiters.pop_oldest(),
-                    WakePolicy::Priority => {
-                        waiters.pop_highest_by(|waiter| waiter.current_priority())
-                    }
-                };
-                let Some(waiter) = waiter else {
-                    break;
-                };
+            while let Some(waiter) = self.pop_live_waiter(&mut waiters) {
                 waiter.notified.store(true, Ordering::Release);
                 drained.push(waiter);
             }
@@ -254,6 +262,27 @@ impl PriorityWaitQueue {
         };
         for waiter in waiters {
             waiter.wake.wake();
+        }
+    }
+
+    /// Pops the next waiter that can still consume a notification.
+    ///
+    /// Expired waiters are removed from the queue without being selected: their
+    /// own deadline wakeup reports the timeout, and the notification stays
+    /// available for a waiter that is still inside its deadline.
+    fn pop_live_waiter(
+        &self,
+        waiters: &mut OrderedWaiters<Arc<PriorityWaiter>>,
+    ) -> Option<Arc<PriorityWaiter>> {
+        loop {
+            let waiter = match self.policy {
+                WakePolicy::Fifo => waiters.pop_oldest(),
+                WakePolicy::Priority => waiters.pop_highest_by(|waiter| waiter.current_priority()),
+            };
+            let waiter = waiter?;
+            if !waiter.expired() {
+                return Some(waiter);
+            }
         }
     }
 
@@ -277,6 +306,7 @@ impl PriorityWaitQueue {
         let waiter = Arc::new(PriorityWaiter {
             wake: current::current_thread_handle()?.wake_handle(),
             notified: AtomicBool::new(false),
+            deadline,
         });
         let sequence = {
             let mut waiters = self.waiters.lock();
@@ -342,3 +372,41 @@ fn assert_task_context_notification() {
 
 #[cfg(all(test, not(miri)))]
 mod loom_models;
+
+#[cfg(all(test, feature = "host-test"))]
+mod tests {
+    use core::time::Duration;
+
+    use super::*;
+    use crate::sched::SchedulePolicy;
+
+    fn waiter_with_deadline(deadline: Option<MonotonicDeadline>) -> Arc<PriorityWaiter> {
+        Arc::new(PriorityWaiter {
+            wake: crate::thread::current::current_thread_handle()
+                .expect("host-test thread context")
+                .wake_handle(),
+            notified: AtomicBool::new(false),
+            deadline,
+        })
+    }
+
+    /// A waiter whose deadline elapsed while it was still queued must not be
+    /// selected: the notification would report success after the timeout.
+    #[test]
+    fn notify_one_skips_a_waiter_whose_deadline_passed() {
+        crate::testing::init_current_thread(SchedulePolicy::default())
+            .expect("host-test scheduler context");
+        let queue = PriorityWaitQueue::new();
+        let waiter = waiter_with_deadline(Some(
+            task_runtime::monotonic_now().deadline_after(Duration::ZERO),
+        ));
+        queue.waiters.lock().push(Arc::clone(&waiter));
+
+        assert!(
+            !queue.notify_one(),
+            "an expired waiter must not consume the notification"
+        );
+        assert!(!waiter.notified.load(Ordering::Acquire));
+        assert!(queue.waiters.lock().is_empty());
+    }
+}

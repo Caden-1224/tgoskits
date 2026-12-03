@@ -39,6 +39,9 @@ struct PrioritySemaphoreWaiter {
     wake: ThreadWakeHandle,
     granted: AtomicBool,
     handoff_complete: AtomicBool,
+    /// Absolute deadline this waiter was parked with, if any. Grant selection
+    /// reads it so a permit is never handed to an already elapsed wait.
+    deadline: Option<MonotonicDeadline>,
 }
 
 /// Failure to acquire or release a [`PrioritySemaphore`].
@@ -126,6 +129,10 @@ impl PrioritySemaphore {
 
     /// Releases a permit or directly grants it to the highest-priority waiter.
     ///
+    /// Waiters whose deadline already elapsed are dropped from the queue
+    /// without a grant: their own deadline path reports the timeout, so a grant
+    /// is never delivered after its receiver's deadline.
+    ///
     /// # Errors
     ///
     /// Returns [`PrioritySemaphoreError::CountOverflow`] when no waiter is
@@ -134,22 +141,29 @@ impl PrioritySemaphore {
         let _preempt = PreemptScope::enter();
         let waiter = {
             let mut state = self.state.lock_irqsave();
-            let waiter = match self.policy {
-                WakePolicy::Fifo => state.waiters.pop_oldest(),
-                WakePolicy::Priority => state
-                    .waiters
-                    .pop_highest_by(|waiter| waiter.current_priority()),
-            };
-            if let Some(waiter) = waiter {
+            let waiter = loop {
+                let waiter = match self.policy {
+                    WakePolicy::Fifo => state.waiters.pop_oldest(),
+                    WakePolicy::Priority => state
+                        .waiters
+                        .pop_highest_by(|waiter| waiter.current_priority()),
+                };
+                let Some(waiter) = waiter else {
+                    break None;
+                };
+                if waiter.expired() {
+                    continue;
+                }
                 waiter.granted.store(true, Ordering::Release);
-                Some(waiter)
-            } else {
+                break Some(waiter);
+            };
+            if waiter.is_none() {
                 state.permits = state
                     .permits
                     .checked_add(1)
                     .ok_or(PrioritySemaphoreError::CountOverflow)?;
-                None
             }
+            waiter
         };
         if let Some(waiter) = waiter {
             waiter.wake.wake();
@@ -168,6 +182,7 @@ impl PrioritySemaphore {
             wake: current::current_thread_handle()?.wake_handle(),
             granted: AtomicBool::new(false),
             handoff_complete: AtomicBool::new(false),
+            deadline,
         });
         let Some(sequence) = self.enqueue(&waiter) else {
             return Ok(());
@@ -235,6 +250,14 @@ impl PrioritySemaphoreWaiter {
     fn current_priority(&self) -> u8 {
         priority_from_policy(self.wake.base_policy())
     }
+
+    /// Returns whether this waiter's deadline passed before it could be
+    /// granted. Such a waiter keeps waiting for its own deadline wakeup, which
+    /// reports the timeout; a late grant would report success after it.
+    fn expired(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| task_runtime::monotonic_now().reached(deadline))
+    }
 }
 
 impl PrioritySemaphoreRegistration<'_> {
@@ -267,3 +290,41 @@ impl Drop for PrioritySemaphoreRegistration<'_> {
 
 #[cfg(all(test, not(miri)))]
 mod loom_models;
+
+#[cfg(all(test, feature = "host-test"))]
+mod tests {
+    use core::time::Duration;
+
+    use super::*;
+    use crate::sched::SchedulePolicy;
+
+    /// A permit must not be handed to a waiter whose deadline elapsed while it
+    /// was still queued: the waiter would report success after its timeout and
+    /// the permit would be lost to a live waiter.
+    #[test]
+    fn up_skips_a_waiter_whose_deadline_passed() {
+        crate::testing::init_current_thread(SchedulePolicy::default())
+            .expect("host-test scheduler context");
+        let semaphore = PrioritySemaphore::new(0);
+        let waiter = Arc::new(PrioritySemaphoreWaiter {
+            wake: crate::thread::current::current_thread_handle()
+                .expect("host-test thread context")
+                .wake_handle(),
+            granted: AtomicBool::new(false),
+            handoff_complete: AtomicBool::new(false),
+            deadline: Some(task_runtime::monotonic_now().deadline_after(Duration::ZERO)),
+        });
+        semaphore
+            .state
+            .lock_irqsave()
+            .waiters
+            .push(Arc::clone(&waiter));
+
+        semaphore.up().expect("permit release");
+        assert!(!waiter.granted.load(Ordering::Acquire));
+        assert!(
+            semaphore.try_down(),
+            "the released permit must stay available"
+        );
+    }
+}

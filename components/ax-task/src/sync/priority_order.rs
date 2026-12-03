@@ -44,9 +44,14 @@ impl<W> OrderedWaiters<W> {
         Some(self.entries.remove(index).waiter)
     }
 
+    /// Returns whether no waiter is queued.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Removes and returns the oldest waiter.
     pub fn pop_oldest(&mut self) -> Option<W> {
-        if self.entries.is_empty() {
+        if self.is_empty() {
             return None;
         }
         Some(self.entries.remove(0).waiter)

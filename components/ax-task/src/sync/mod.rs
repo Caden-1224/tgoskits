@@ -23,7 +23,7 @@ mod priority_wait_queue;
 mod queue;
 pub use priority_semaphore::{PrioritySemaphore, PrioritySemaphoreError};
 pub use priority_wait_queue::{PriorityWaitQueue, WakePolicy};
-pub use queue::{Queue, QueueError};
+pub use queue::{Queue, QueueError, TrySendError};
 mod rt_rwlock;
 mod rt_spin;
 mod rwsem;

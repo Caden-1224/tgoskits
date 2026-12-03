@@ -143,9 +143,59 @@ fn model_wait_slot_notification_lifetime() {
     });
 }
 
+/// Mirrors `Queue::close` / `Queue::try_push`: the closed flag is published
+/// under the producer lock, so a push either observes the flag or completes
+/// before `close` returns. A push that could still publish after close
+/// returned would queue an element no receiver will ever drain.
+fn model_close_commits_before_a_later_push() {
+    loom::model(|| {
+        let closed = Arc::new(AtomicBool::new(false));
+        let close_returned = Arc::new(AtomicBool::new(false));
+        let producer_lock = Arc::new(Mutex::new(()));
+
+        let producer = {
+            let closed = Arc::clone(&closed);
+            let close_returned = Arc::clone(&close_returned);
+            let producer_lock = Arc::clone(&producer_lock);
+            thread::spawn(move || {
+                let guard = producer_lock.lock().unwrap();
+                if closed.load(Ordering::Acquire) {
+                    return;
+                }
+                assert!(
+                    !close_returned.load(Ordering::Acquire),
+                    "a push must not publish after close returned",
+                );
+                drop(guard);
+            })
+        };
+
+        let closer = {
+            let closed = Arc::clone(&closed);
+            let close_returned = Arc::clone(&close_returned);
+            let producer_lock = Arc::clone(&producer_lock);
+            thread::spawn(move || {
+                {
+                    let _guard = producer_lock.lock().unwrap();
+                    closed.store(true, Ordering::Release);
+                }
+                close_returned.store(true, Ordering::Release);
+            })
+        };
+
+        producer.join().unwrap();
+        closer.join().unwrap();
+    });
+}
+
 #[test]
 fn spsc_ring_publication_preserves_every_element() {
     model_spsc_ring_publication();
+}
+
+#[test]
+fn close_commits_before_a_later_push() {
+    model_close_commits_before_a_later_push();
 }
 
 #[test]

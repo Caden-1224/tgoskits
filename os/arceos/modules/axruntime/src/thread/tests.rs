@@ -85,7 +85,7 @@ fn queue_preserves_fifo_order_and_reports_full() {
     assert!(queue.is_full());
     assert!(matches!(
         queue.try_send_from_isr(40),
-        Err(ax_task::sync::QueueError::Full)
+        Err(ax_task::sync::TrySendError::Full(40))
     ));
 
     assert_eq!(queue.try_recv_from_isr(), Ok(10));
@@ -125,7 +125,7 @@ fn queue_close_drains_elements_then_returns_closed() {
     assert!(queue.is_closed());
     assert!(matches!(
         queue.try_send_from_isr(3),
-        Err(ax_task::sync::QueueError::Closed)
+        Err(ax_task::sync::TrySendError::Closed(3))
     ));
     assert!(matches!(
         queue.send(3, Some(core::time::Duration::ZERO)),
@@ -184,6 +184,42 @@ fn queue_drop_releases_unconsumed_elements() {
 }
 
 #[test]
+fn queue_isr_send_returns_the_rejected_element() {
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct DropCounter(Arc<AtomicUsize>);
+
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let queue: ax_task::sync::Queue<DropCounter, 1> = ax_task::sync::Queue::new();
+    assert!(queue.try_send_from_isr(DropCounter(drops.clone())).is_ok());
+
+    // The failure path must hand the element back instead of dropping it in
+    // interrupt context.
+    let element = match queue.try_send_from_isr(DropCounter(drops.clone())) {
+        Err(ax_task::sync::TrySendError::Full(element)) => element,
+        other => panic!("expected a full queue, got {other:?}"),
+    };
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+
+    queue.close();
+    let element = match queue.try_send_from_isr(element) {
+        Err(ax_task::sync::TrySendError::Closed(element)) => element,
+        other => panic!("expected a closed queue, got {other:?}"),
+    };
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+    drop(element);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn queue_try_paths_handoff_between_host_threads_preserves_fifo() {
     use std::{
         sync::{Arc, mpsc},
@@ -204,7 +240,7 @@ fn queue_try_paths_handoff_between_host_threads_preserves_fifo() {
                 loop {
                     match producer_queue.try_send_from_isr(value) {
                         Ok(()) => break,
-                        Err(ax_task::sync::QueueError::Full) => thread::yield_now(),
+                        Err(ax_task::sync::TrySendError::Full(_)) => thread::yield_now(),
                         Err(error) => panic!("unexpected try-send error: {error:?}"),
                     }
                 }

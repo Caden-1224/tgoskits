@@ -15,16 +15,21 @@
 //! # Lock ordering and ISR safety
 //!
 //! The producer and consumer locks are independent and are never held
-//! together: `try_push` holds only `producer_lock`, `try_pop` holds only
-//! `consumer_lock`, and `close` holds neither. A wait-slot notification is
-//! always issued after the queue lock guard has been dropped. That
-//! notification may take the scheduler's IRQ-safe runqueue locks through
-//! `ThreadWakeHandle::wake`, but it never takes a sleeping lock. Callers must
-//! not hold a queue lock while calling a blocking API.
+//! together: `try_push` holds only `producer_lock` and `try_pop` holds only
+//! `consumer_lock`. `close` takes `producer_lock` for the single store that
+//! publishes the closed flag, which is what makes the flag a commit point
+//! shared with `try_push`: a push either observes the flag or completes
+//! before `close` returns. A wait-slot notification is always issued after the
+//! queue lock guard has been dropped. That notification may take the
+//! scheduler's IRQ-safe runqueue locks through `ThreadWakeHandle::wake`, but
+//! it never takes a sleeping lock. Callers must not hold a queue lock while
+//! calling a blocking API.
 //!
 //! `try_send_from_isr` and `try_recv_from_isr` never sleep, allocate, print,
 //! or invoke user callbacks. They may briefly spin on the per-side IRQ-save
-//! raw lock, whose holder cannot be preempted locally while holding it.
+//! raw lock, whose holder cannot be preempted locally while holding it. A
+//! failed ISR send hands the element back to the caller instead of dropping it
+//! in interrupt context.
 
 use core::{
     cell::UnsafeCell,
@@ -78,17 +83,53 @@ impl From<TaskError> for QueueError {
     }
 }
 
+/// Failure to publish one element from the ISR-safe producer path.
+///
+/// The element is returned so a hard-IRQ producer can keep ownership instead of
+/// running `T::drop` in interrupt context.
+#[derive(Debug, Eq, PartialEq)]
+pub enum TrySendError<T> {
+    /// The queue has no free slot.
+    Full(T),
+    /// The queue has been closed.
+    Closed(T),
+}
+
+impl<T> TrySendError<T> {
+    /// Returns the element that could not be queued.
+    pub fn into_inner(self) -> T {
+        match self {
+            Self::Full(item) | Self::Closed(item) => item,
+        }
+    }
+}
+
+/// Internal push failure that keeps the element for the caller.
+#[derive(Debug)]
+enum PushFailure<T> {
+    Full(T),
+    Closed(T),
+}
+
 /// A fixed-capacity SPSC queue with optional blocking sends and receives.
 ///
-/// N is the element capacity and must be non-zero. send and recv block the
-/// calling task; try_send_from_isr and try_recv_from_isr are non-blocking and
-/// safe in hard IRQ context.
+/// N is the element capacity and must be non-zero. Slot indices advance modulo
+/// N independently of the wrapping element counters, so any non-zero capacity
+/// stays correct across counter wrap. send and recv block the calling task;
+/// try_send_from_isr and try_recv_from_isr are non-blocking and safe in hard
+/// IRQ context.
 pub struct Queue<T, const N: usize> {
     slots: UnsafeCell<[MaybeUninit<T>; N]>,
     /// Total number of elements ever pushed. Written only by the producer.
     head: AtomicUsize,
     /// Total number of elements ever popped. Written only by the consumer.
     tail: AtomicUsize,
+    /// Slot the next pushed element is written to. Advanced modulo N by the
+    /// producer only, so a wrapping `head` never aliases two live slots.
+    write_index: AtomicUsize,
+    /// Slot the next popped element is read from. Advanced modulo N by the
+    /// consumer only.
+    read_index: AtomicUsize,
     closed: AtomicBool,
     send_wait: WaitSlot,
     recv_wait: WaitSlot,
@@ -122,6 +163,8 @@ impl<T, const N: usize> Queue<T, N> {
             slots: UnsafeCell::new([const { MaybeUninit::uninit() }; N]),
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
+            write_index: AtomicUsize::new(0),
+            read_index: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
             send_wait: WaitSlot::new(),
             recv_wait: WaitSlot::new(),
@@ -172,13 +215,14 @@ impl<T, const N: usize> Queue<T, N> {
     /// This is the ISR-safe producer path: it never sleeps, allocates, prints,
     /// or wakes more than the single consumer waiter. It may briefly spin on
     /// the producer-side IRQ-save raw lock, whose holder cannot be preempted
-    /// locally while holding it. Returns `QueueError::Full` when no slot is
-    /// free and `QueueError::Closed` after `close`.
-    pub fn try_send_from_isr(&self, item: T) -> Result<(), QueueError> {
-        if self.is_closed() {
-            return Err(QueueError::Closed);
-        }
-        self.try_push_notifying(item).map_err(|_| QueueError::Full)
+    /// locally while holding it. A rejected element is returned to the caller,
+    /// so the failure path runs no destructor in interrupt context.
+    pub fn try_send_from_isr(&self, item: T) -> Result<(), TrySendError<T>> {
+        self.try_push_notifying(item)
+            .map_err(|failure| match failure {
+                PushFailure::Full(item) => TrySendError::Full(item),
+                PushFailure::Closed(item) => TrySendError::Closed(item),
+            })
     }
 
     /// Pops one element if one is queued.
@@ -205,31 +249,34 @@ impl<T, const N: usize> Queue<T, N> {
         if timeout != Some(Duration::ZERO) {
             current::validate_blocking_context()?;
         }
-        if self.is_closed() {
-            return Err(QueueError::Closed);
-        }
+        let mut item = item;
         if timeout == Some(Duration::ZERO) {
             return self
                 .try_push_notifying(item)
-                .map_err(|_| QueueError::Timeout);
+                .map_err(|failure| match failure {
+                    PushFailure::Full(_) => QueueError::Timeout,
+                    PushFailure::Closed(_) => QueueError::Closed,
+                });
         }
 
         let deadline = timeout.map(|timeout| task_runtime::monotonic_now().deadline_after(timeout));
-        let mut item = item;
         loop {
-            if self.is_closed() {
-                return Err(QueueError::Closed);
-            }
             match self.try_push_notifying(item) {
                 Ok(()) => return Ok(()),
-                Err(returned) => item = returned,
+                Err(PushFailure::Closed(_)) => return Err(QueueError::Closed),
+                Err(PushFailure::Full(returned)) => item = returned,
             }
             match self.wait_for_space(deadline) {
                 Ok(()) => {}
                 Err(QueueError::Timeout) => {
+                    // The retry re-checks the closed flag under the producer
+                    // lock, so a timeout cannot report success after close.
                     return self
                         .try_push_notifying(item)
-                        .map_err(|_| QueueError::Timeout);
+                        .map_err(|failure| match failure {
+                            PushFailure::Full(_) => QueueError::Timeout,
+                            PushFailure::Closed(_) => QueueError::Closed,
+                        });
                 }
                 Err(error) => return Err(error),
             }
@@ -284,21 +331,26 @@ impl<T, const N: usize> Queue<T, N> {
     /// Closes the queue and wakes both blocked sides.
     ///
     /// Later sends fail with QueueError::Closed; receives drain any elements
-    /// already queued and then fail with Closed. This takes no queue lock and
-    /// is safe to call while either side is blocked.
+    /// already queued and then fail with Closed. The flag is published under
+    /// the producer lock, so it is the commit point shared with `try_push`:
+    /// after this returns no send can still be in flight. Blocking senders and
+    /// receivers are woken, so this is safe to call while either side blocks.
     pub fn close(&self) {
-        self.closed.store(true, Ordering::Release);
+        {
+            let _producer = self.producer_lock.lock_irqsave();
+            self.closed.store(true, Ordering::Release);
+        }
         self.recv_wait.notify();
         self.send_wait.notify();
     }
 
-    fn try_push_notifying(&self, item: T) -> Result<(), T> {
+    fn try_push_notifying(&self, item: T) -> Result<(), PushFailure<T>> {
         match self.try_push(item) {
             Ok(()) => {
                 self.recv_wait.notify();
                 Ok(())
             }
-            Err(item) => Err(item),
+            Err(failure) => Err(failure),
         }
     }
 
@@ -312,19 +364,32 @@ impl<T, const N: usize> Queue<T, N> {
         }
     }
 
-    fn try_push(&self, item: T) -> Result<(), T> {
+    /// Advances one slot index modulo N without touching the wrapping counters.
+    const fn next_slot(index: usize) -> usize {
+        if index + 1 == N { 0 } else { index + 1 }
+    }
+
+    fn try_push(&self, item: T) -> Result<(), PushFailure<T>> {
         let _producer = self.producer_lock.lock_irqsave();
+        // close() publishes the flag under this same lock, so a push either
+        // observes the close or completes before close() returns.
+        if self.closed.load(Ordering::Acquire) {
+            return Err(PushFailure::Closed(item));
+        }
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if head.wrapping_sub(tail) >= N {
-            return Err(item);
+            return Err(PushFailure::Full(item));
         }
-        // SAFETY: the producer is the only writer of head; tail can only
-        // advance, so this slot is not readable by the consumer until the
-        // release store below publishes it.
+        let index = self.write_index.load(Ordering::Relaxed);
+        // SAFETY: the producer is the only writer of head and write_index;
+        // tail can only advance, so this slot is not readable by the consumer
+        // until the release store below publishes it.
         unsafe {
-            (*self.slots.get())[head % N].write(item);
+            (*self.slots.get())[index].write(item);
         }
+        self.write_index
+            .store(Self::next_slot(index), Ordering::Relaxed);
         self.head.store(head.wrapping_add(1), Ordering::Release);
         Ok(())
     }
@@ -336,11 +401,14 @@ impl<T, const N: usize> Queue<T, N> {
         if head == tail {
             return Err(QueueError::Empty);
         }
-        // SAFETY: the consumer is the only reader of tail; the acquire load
-        // of head observes the producer's release store before this read, and
-        // the tail release store below prevents slot reuse before the element
-        // has been moved out.
-        let item = unsafe { (*self.slots.get())[tail % N].assume_init_read() };
+        let index = self.read_index.load(Ordering::Relaxed);
+        // SAFETY: the consumer is the only reader of tail and read_index; the
+        // acquire load of head observes the producer's release store before
+        // this read, and the tail release store below prevents slot reuse
+        // before the element has been moved out.
+        let item = unsafe { (*self.slots.get())[index].assume_init_read() };
+        self.read_index
+            .store(Self::next_slot(index), Ordering::Relaxed);
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
         Ok(item)
     }
@@ -414,12 +482,14 @@ impl<T, const N: usize> Drop for Queue<T, N> {
     fn drop(&mut self) {
         let mut tail = self.tail.load(Ordering::Acquire);
         let head = self.head.load(Ordering::Acquire);
+        let mut index = self.read_index.load(Ordering::Relaxed);
         while tail != head {
             // SAFETY: every slot in tail..head was initialized by the producer
-            // and has not been consumed.
+            // and has not been consumed; read_index names the oldest one.
             unsafe {
-                (*self.slots.get())[tail % N].assume_init_drop();
+                (*self.slots.get())[index].assume_init_drop();
             }
+            index = Self::next_slot(index);
             tail = tail.wrapping_add(1);
         }
     }
@@ -462,14 +532,22 @@ impl WaitSlot {
     }
 
     fn notify(&self) {
+        // Enter preemption protection before taking the waiter. A task-context
+        // waiter woken by this notification can run immediately and spin in
+        // unregister until notifier_done is published, so taking the waiter
+        // before this scope would let a preempting timer park the notifier
+        // behind that spin forever. Hard IRQ is already non-preemptible.
+        //
+        // The guard must not be replaced by a plain "is a waiter registered"
+        // probe: only the swap below is an RMW on the same location as
+        // registration, and that ordering is what makes a producer that sees no
+        // waiter imply that the waiter's own readiness check observes the
+        // published element.
+        let _preempt = (!task_runtime::in_hard_irq()).then(PreemptScope::enter);
         let waiter = self.waiter.swap(ptr::null_mut(), Ordering::AcqRel);
         if waiter.is_null() {
             return;
         }
-        // Keep task-context notification from being preempted between taking
-        // the waiter and publishing notifier_done; hard IRQ is already
-        // non-preemptible.
-        let _preempt = (!task_runtime::in_hard_irq()).then(PreemptScope::enter);
         // SAFETY: register publishes a stack-owned waiter only while its
         // WaitRegistration is alive. unregister observes this swap and waits
         // for notifier_done before allowing the waiter to drop.
@@ -508,5 +586,29 @@ impl QueueWaiter {
 impl Drop for WaitRegistration<'_> {
     fn drop(&mut self) {
         self.slot.unregister(self.waiter);
+    }
+}
+
+#[cfg(all(test, feature = "host-test"))]
+mod tests {
+    use super::*;
+
+    /// The element counters wrap, so a slot index taken from `head % N` aliases
+    /// two live elements across the wrap whenever N does not divide the counter
+    /// modulus. Slot indices advance on their own, so a queue that already
+    /// wrapped keeps every element in FIFO order for any capacity.
+    #[test]
+    fn wrapped_counters_keep_distinct_slots_for_any_capacity() {
+        let queue: Queue<u32, 3> = Queue::new();
+        queue.head.store(usize::MAX - 1, Ordering::Relaxed);
+        queue.tail.store(usize::MAX - 1, Ordering::Relaxed);
+
+        for value in 1..=3 {
+            queue.try_push(value).expect("free slot");
+        }
+        assert_eq!(queue.len(), 3);
+        for value in 1..=3 {
+            assert_eq!(queue.try_pop(), Ok(value));
+        }
     }
 }

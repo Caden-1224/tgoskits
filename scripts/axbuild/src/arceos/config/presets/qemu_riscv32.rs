@@ -11,8 +11,9 @@ pub(super) static QEMU_RISCV32: ArceosPreset = ArceosPreset {
             max_cpu_num: Some(1),
             ..CommonDefaults::DEFAULT
         },
-    ),
-    package: "arceos-helloworld",
+    )
+    .with_feature_sets(&[&["arceos-bare"]]),
+    package: "qemu-rv32-hello",
     to_bin: false,
     freestanding: true,
     app_c: None,

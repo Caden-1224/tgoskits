@@ -92,6 +92,11 @@ pub fn cancel_oneshot() {
     write_mtimecmp(u64::MAX);
 }
 
+/// The bare QEMU boot path has no firmware wall-clock source.
+pub fn try_init_epoch_offset(_epoch_time_nanos: u64) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

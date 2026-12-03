@@ -152,6 +152,10 @@ fn init_cpu_traps() {
             // with IRQs masked and the runtime CPU anchor already installed.
             unsafe { ax_cpu::boot::El1::init_trap() };
         }
+        target_arch = "riscv32" => {
+            // The M-mode trap vector is owned by the static platform crate.
+            crate::platform::init_trap();
+        }
         _ => {
             ax_cpu::boot::init_trap();
         }

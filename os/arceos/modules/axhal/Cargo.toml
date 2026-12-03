@@ -47,6 +47,10 @@ ipi = []
 [target.'cfg(target_arch = "riscv32")'.dependencies]
 axplat-qemu-riscv32 = { workspace = true, features = ["axplat"] }
 
+# The dynamic platform (someboot/somehal) has no riscv32 M-mode backend.
+[target.'cfg(not(target_arch = "riscv32"))'.dependencies]
+axplat-dyn = { workspace = true, default-features = false }
+
 [dependencies]
 axbacktrace.workspace = true
 ax-alloc = { workspace = true, optional = true }
@@ -61,7 +65,6 @@ ax-sync.workspace = true
 log.workspace = true
 ax-memory-addr.workspace = true
 ax-percpu.workspace = true
-axplat-dyn = { workspace = true, default-features = false }
 page-table-generic = { workspace = true, optional = true }
 rdrive.workspace = true
 thiserror.workspace = true

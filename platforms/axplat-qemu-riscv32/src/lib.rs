@@ -28,3 +28,12 @@ mod axplat_impl;
 
 #[cfg(target_arch = "riscv32")]
 pub use boot::rust_entry;
+#[cfg(feature = "axplat")]
+pub use boot::{
+    Initramfs, InitramfsRange, InitramfsReclaim, boot_entropy, boot_stack_bounds, bootargs,
+    initramfs_range, take_initramfs_range,
+};
+#[cfg(feature = "axplat")]
+pub use time::try_init_epoch_offset;
+#[cfg(all(feature = "axplat", target_arch = "riscv32"))]
+pub use trap::init as init_trap;

@@ -57,12 +57,18 @@ pub fn nanos_to_ticks(nanos: u64) -> u64 {
 }
 
 /// Writes one 64-bit comparator value using the RV32 low/high/low sequence.
+///
+/// The first low write must be all ones: an intermediate comparator that is
+/// only temporarily smaller than the final value would fire a spurious timer
+/// interrupt if the two low writes happened to differ across a high-word
+/// boundary. Writing all ones first makes the intermediate value later than
+/// both the previous and the new deadline.
 fn write_mtimecmp(ticks: u64) {
     let cmp = CLINT_BASE + MTIMECMP;
     let low = ticks as u32;
     let high = (ticks >> 32) as u32;
 
-    write_u32(cmp, low);
+    write_u32(cmp, u32::MAX);
     fence(Ordering::SeqCst);
     write_u32(cmp + 4, high);
     fence(Ordering::SeqCst);

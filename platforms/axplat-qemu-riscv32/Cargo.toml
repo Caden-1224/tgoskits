@@ -14,11 +14,14 @@ publish = false
 default = []
 # Compile the ax-plat trait implementations. The standalone boot example does
 # not need them; ArceOS selects this feature when it links the platform.
-axplat = ["dep:ax-plat"]
+axplat = ["dep:ax-plat", "dep:ax-cpu", "dep:ax-percpu", "dep:cpu-local"]
 
 [dependencies]
 ax-lazyinit.workspace = true
+ax-cpu = { workspace = true, optional = true }
+ax-percpu = { workspace = true, optional = true }
 ax-plat = { workspace = true, optional = true }
+cpu-local = { workspace = true, optional = true }
 
 [dev-dependencies]
 ax-cpu = { workspace = true, features = ["context"] }

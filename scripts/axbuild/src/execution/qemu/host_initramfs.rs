@@ -104,6 +104,16 @@ pub(crate) fn prepare_host_initramfs(
     prepare_host_initramfs_payload(workspace_root, target_dir, case_dir, arch, &mut qemu.boot)
 }
 
+/// Returns whether ostool's direct QEMU kernel loader rejects a host initramfs.
+///
+/// The aarch64/riscv64 direct loaders accept the payload; x86_64 and riscv32
+/// direct boot do not, so their cases must use a disk-visible symbol map or
+/// switch to UEFI explicitly.
+fn direct_qemu_loader_has_no_initramfs(target: &str) -> bool {
+    let target = target.rsplit('/').next().unwrap_or(target);
+    target.starts_with("x86_64") || target.starts_with("riscv32")
+}
+
 /// Appends the map generated for the final target ELF to a prepared host
 /// initramfs.  Newc archives may be concatenated and `ax-fs-ng` applies later
 /// entries last, so this does not rebuild or mutate the fixture tree.
@@ -113,12 +123,10 @@ pub(crate) fn append_target_backtrace_map(
     debug: bool,
     qemu: &mut QemuConfig,
 ) -> anyhow::Result<()> {
-    if target.starts_with("x86_64") && !qemu.uefi {
-        // ostool cannot hand a host initramfs to the direct x86_64 loader.
-        // UEFI cases and the aarch64/riscv64 direct loaders retain the normal
-        // initramfs contract; direct x86_64 cases must use a disk-visible map
-        // or switch to UEFI explicitly.
-        log::debug!("skip target symbol maps for direct x86_64 QEMU; host initramfs requires UEFI");
+    if direct_qemu_loader_has_no_initramfs(target) && !qemu.uefi {
+        log::debug!(
+            "skip target symbol maps for direct {target} QEMU; host initramfs requires UEFI"
+        );
         return Ok(());
     }
     let profile = if debug { "debug" } else { "release" };
@@ -135,8 +143,10 @@ pub(crate) fn append_backtrace_map(
     map: &Path,
     target: &str,
 ) -> anyhow::Result<()> {
-    if target.starts_with("x86_64") && !qemu.uefi {
-        log::debug!("skip target symbol maps for direct x86_64 QEMU; host initramfs requires UEFI");
+    if direct_qemu_loader_has_no_initramfs(target) && !qemu.uefi {
+        log::debug!(
+            "skip target symbol maps for direct {target} QEMU; host initramfs requires UEFI"
+        );
         return Ok(());
     }
     append_backtrace_map_to_initramfs(&mut qemu.boot.initramfs, map)
@@ -254,6 +264,18 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn direct_loader_rejects_initramfs_for_x86_64_and_riscv32_only() {
+        assert!(direct_qemu_loader_has_no_initramfs("x86_64-unknown-none"));
+        assert!(direct_qemu_loader_has_no_initramfs(
+            "scripts/targets/bare/riscv32imac-unknown-none-elf.json"
+        ));
+        assert!(!direct_qemu_loader_has_no_initramfs("aarch64-unknown-none"));
+        assert!(!direct_qemu_loader_has_no_initramfs(
+            "riscv64gc-unknown-none-elf"
+        ));
+    }
 
     #[test]
     fn appending_map_aligns_after_compressed_bundle_member() {

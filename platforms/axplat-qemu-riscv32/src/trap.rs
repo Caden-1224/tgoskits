@@ -10,10 +10,13 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
-use crate::{config::TIMER_FREQUENCY, console, power, time};
+use crate::{
+    config::{TIMER_FREQUENCY, TIMER_IRQ_BIT, TIMER_IRQ_NUMBER},
+    console, power, time,
+};
 
 /// Machine timer interrupt cause.
-pub const TIMER_CAUSE: usize = 7;
+pub const TIMER_CAUSE: usize = TIMER_IRQ_NUMBER as usize;
 /// Breakpoint exception cause.
 pub const BREAKPOINT_CAUSE: usize = 3;
 /// Illegal-instruction exception cause.
@@ -23,7 +26,7 @@ pub const ILLEGAL_CAUSE: usize = 2;
 pub const TICK_PERIOD_TICKS: u64 = TIMER_FREQUENCY / 1000;
 
 const MSTATUS_MIE: usize = 1 << 3;
-const MIE_MTIE: usize = 1 << 7;
+const MIE_MTIE: usize = TIMER_IRQ_BIT;
 const CAUSE_INTERRUPT: usize = 1 << (usize::BITS - 1);
 const CAUSE_CODE_MASK: usize = 0xff;
 
@@ -178,13 +181,33 @@ extern "C" fn trap_handler(frame: *mut KernelTrapFrame) {
     if frame.is_interrupt() {
         match frame.cause() & CAUSE_CODE_MASK {
             TIMER_CAUSE => {
-                let tick = TICKS.fetch_add(1, Ordering::AcqRel) + 1;
-                let next = NEXT_TICK
-                    .load(Ordering::Acquire)
-                    .saturating_add(TICK_PERIOD_TICKS);
-                NEXT_TICK.store(next, Ordering::Release);
-                time::set_oneshot_ticks(next);
-                console::print(format_args!("TICK {tick}\r\n"));
+                #[cfg(feature = "axplat")]
+                {
+                    // Route through ax-cpu's runtime hook so axhal's IRQ entry
+                    // accounting (hardirq_enter/exit and IRQ-return scheduling)
+                    // wraps the registered timer action.
+                    let context = ax_cpu::trap::InterruptedContext {
+                        pc: frame.ip(),
+                        sp: frame.regs[2],
+                        fp: frame.regs[8],
+                        privilege: ax_cpu::trap::InterruptedPrivilege::Kernel,
+                    };
+                    ax_cpu::trap::dispatch_irq(
+                        TIMER_CAUSE,
+                        ax_cpu::trap::TrapOrigin::Kernel,
+                        Some(context),
+                    );
+                }
+                #[cfg(not(feature = "axplat"))]
+                {
+                    let tick = TICKS.fetch_add(1, Ordering::AcqRel) + 1;
+                    let next = NEXT_TICK
+                        .load(Ordering::Acquire)
+                        .saturating_add(TICK_PERIOD_TICKS);
+                    NEXT_TICK.store(next, Ordering::Release);
+                    time::set_oneshot_ticks(next);
+                    console::print(format_args!("TICK {tick}\r\n"));
+                }
             }
             other => {
                 console::print(format_args!(

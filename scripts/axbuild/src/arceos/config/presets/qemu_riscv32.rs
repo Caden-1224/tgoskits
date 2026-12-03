@@ -7,7 +7,7 @@ pub(super) static QEMU_RISCV32: ArceosPreset = ArceosPreset {
     common: CommonPreset::new(
         &boards::QEMU_RISCV32,
         CommonDefaults {
-            log: LogLevel::Warn,
+            log: LogLevel::Info,
             max_cpu_num: Some(1),
             ..CommonDefaults::DEFAULT
         },

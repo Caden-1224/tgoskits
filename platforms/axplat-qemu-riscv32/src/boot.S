@@ -19,8 +19,11 @@ _start:
     mv      s0, a0
     mv      s1, a1
 
-    la      t0, __bss_start
-    la      t1, __bss_stop
+    # The image is a PIE, so all symbol addresses go through the GOT until
+    # relocations run. Clear BSS with PC-relative addresses first: the GOT
+    # itself lives in BSS and would otherwise wipe the relocated entries.
+    lla     t0, __bss_start
+    lla     t1, __bss_stop
     li      t2, 0
 1:
     bgeu    t0, t1, 2f
@@ -28,11 +31,40 @@ _start:
     addi    t0, t0, 4
     j       1b
 2:
-    la      sp, __cpu0_stack_top
+    # Apply the static R_RISCV_RELATIVE relocations:
+    #   *(base + r_offset) = base + r_addend
+    # Only that relocation type is emitted by this link; fail closed on any
+    # other type instead of entering Rust with a half-relocated image.
+    lla     s2, _head
+    li      s3, 0x80000000      # keep in sync with axplat.x VM_LOAD_ADDRESS
+    sub     s2, s2, s3          # s2 = load bias
+    lla     s4, __rela_start
+    lla     s5, __rela_end
+3:
+    bgeu    s4, s5, 4f
+    lw      t0, 0(s4)           # r_offset
+    lw      t1, 4(s4)           # r_info
+    lw      t2, 8(s4)           # r_addend
+    andi    t3, t1, 0xff
+    li      t4, 3               # R_RISCV_RELATIVE
+    bne     t3, t4, 5f
+    add     t0, t0, s2
+    add     t2, t2, s2
+    sw      t2, 0(t0)
+    addi    s4, s4, 12
+    j       3b
+4:
+    lla     sp, __cpu0_stack_top
 
     mv      a0, s0
     mv      a1, s1
     call    {rust_entry}
 
-3:
-    j       3b
+5:
+    # Unknown relocation type: emit '!' to the NS16550 THR and halt instead
+    # of entering Rust with a half-relocated image.
+    li      t0, 0x10000000
+    li      t1, 0x21
+    sb      t1, 0(t0)
+6:
+    j       6b

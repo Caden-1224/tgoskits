@@ -44,14 +44,18 @@ struct InitIfImpl;
 
 #[impl_plat_interface]
 impl InitIf for InitIfImpl {
-    fn init_early(_cpu_id: usize, _arg: usize) {
+    fn init_early(cpu_id: usize, _arg: usize) {
         console::init();
+        // SAFETY: platform entry bound this CPU area before ax-runtime calls
+        // init_early; the scheduler and local IRQs are still offline.
+        unsafe { ax_plat::time::init_scheduler_clock(cpu_id) }
+            .unwrap_or_else(|error| panic!("failed to initialize scheduler clock: {error}"));
     }
 
     fn init_later(_cpu_id: usize, _arg: usize) {
-        // PLIC/CLINT interrupt routing is ticket 10. Reject the lifecycle
-        // transition instead of pretending that interrupts are initialized.
-        panic!("axplat-qemu-riscv32 interrupt initialization lands in ticket 10");
+        // axhal::init_early installs the M-mode trap vector through
+        // crate::platform::init_trap(); this single-source slice has no PLIC
+        // routing or secondary CPU to initialize here.
     }
 }
 
@@ -241,7 +245,7 @@ impl TimeIf for TimeIfImpl {
     }
 
     fn irq_num() -> IrqId {
-        IrqId::new(CPU_LOCAL_IRQ_DOMAIN, HwIrq(7))
+        IrqId::new(CPU_LOCAL_IRQ_DOMAIN, HwIrq(crate::config::TIMER_IRQ_NUMBER))
     }
 
     fn set_oneshot_timer(deadline_ns: u64) {
@@ -268,13 +272,26 @@ impl IrqIf for IrqIfImpl {
     fn prepare(_vector: TrapVector) {}
 
     fn init_boot_irqs(_cpu_id: usize) -> Result<(), IrqError> {
-        // Ticket 10 installs PLIC/CLINT routing before any IRQ source is
-        // enabled; until then there is no boot IRQ domain to publish.
-        Err(IrqError::Unsupported)
+        // The M-mode trap vector is already installed by init_early; the CLINT
+        // timer is the only boot IRQ source on this single-core slice.
+        Ok(())
     }
 
-    fn set_enable(_irq: IrqId, _enabled: bool) -> Result<(), IrqError> {
-        Err(IrqError::Unsupported)
+    fn set_enable(irq: IrqId, enabled: bool) -> Result<(), IrqError> {
+        if irq != <TimeIfImpl as ax_plat::time::TimeIf>::irq_num() {
+            return Err(IrqError::Unsupported);
+        }
+        // SAFETY: only the local machine-timer enable bit is changed; the trap
+        // vector is installed and the source is owned by this platform.
+        let timer_irq_bit = crate::config::TIMER_IRQ_BIT;
+        unsafe {
+            if enabled {
+                core::arch::asm!("csrs mie, {}", in(reg) timer_irq_bit, options(nostack));
+            } else {
+                core::arch::asm!("csrc mie, {}", in(reg) timer_irq_bit, options(nostack));
+            }
+        }
+        Ok(())
     }
 
     fn set_trigger(_irq: IrqId, _trigger: IrqTrigger) -> Result<(), IrqError> {
@@ -285,8 +302,17 @@ impl IrqIf for IrqIfImpl {
         Err(IrqError::Unsupported)
     }
 
-    fn handle(_vector: TrapVector, _origin: IrqOrigin) -> Option<IrqId> {
-        None
+    fn handle(vector: TrapVector, origin: IrqOrigin) -> Option<IrqId> {
+        let irq = <TimeIfImpl as ax_plat::time::TimeIf>::irq_num();
+        if vector.0 != irq.hwirq.0 as usize {
+            return None;
+        }
+        ax_plat::irq::dispatch_irq_on(
+            irq,
+            ax_plat::irq::CpuId(ax_plat::percpu::this_cpu_id()),
+            origin,
+        );
+        Some(irq)
     }
 
     fn send_ipi(_irq_num: IrqId, _target: IpiTarget) -> Result<(), IrqError> {
@@ -301,7 +327,7 @@ impl IrqIf for IrqIfImpl {
         Err(IrqError::Unsupported)
     }
 
-    fn resolve_percpu(_hwirq: HwIrq) -> Result<IrqId, IrqError> {
-        Err(IrqError::Unsupported)
+    fn resolve_percpu(hwirq: HwIrq) -> Result<IrqId, IrqError> {
+        Ok(IrqId::new(CPU_LOCAL_IRQ_DOMAIN, hwirq))
     }
 }

@@ -22,6 +22,11 @@ pub const CLINT_BASE: usize = 0x0200_0000;
 /// Base address of the SiFive test finisher.
 pub const TEST_DEVICE_BASE: usize = 0x0010_0000;
 
+/// Machine timer interrupt cause number (`mcause`) and its `mie` enable bit.
+pub const TIMER_IRQ_NUMBER: u32 = 7;
+/// Machine timer interrupt-enable bit in `mie` / `mip`.
+pub const TIMER_IRQ_BIT: usize = 1 << 7;
+
 /// CLINT mtime frequency on QEMU virt, in Hz.
 pub const TIMER_FREQUENCY: u64 = 10_000_000;
 /// Single-core platform used by this slice.

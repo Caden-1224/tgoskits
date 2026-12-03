@@ -25,9 +25,10 @@ default = ["alloc", "tls", "fd"]
 # through their own `arceos` feature instead of axbuild completing it at runtime.
 arceos = ["paging", "std-compat", "smp"]
 # Minimal freestanding kernel configuration for MMU-less, single-core targets
-# (riscv32 M-mode). Keeps allocation but excludes paging, SMP, TLS and fd; use
-# it with `default-features = false` so no default capability is re-enabled.
-arceos-bare = ["alloc"]
+# (riscv32 M-mode). Keeps allocation with the TLSF backend but excludes paging,
+# SMP, TLS and fd; use it with `default-features = false` so no default capability
+# is re-enabled.
+arceos-bare = ["alloc", "ax-alloc/tlsf"]
 efi = ["ax-runtime/efi"]
 efi-handoff = ["ax-runtime/efi-handoff"]
 

@@ -43,6 +43,18 @@ SECTIONS
         _erodata = .;
     }
 
+    /*
+     * The freestanding Rust build is linked as a PIE (relocation-model=pic).
+     * QEMU loads the image at the linked address, so the boot stub applies
+     * the R_RISCV_RELATIVE entries itself before entering Rust. Keep the
+     * table in one contiguous section for the 12-byte entry walk.
+     */
+    .rela.dyn : ALIGN(4) {
+        __rela_start = .;
+        KEEP(*(.rela.dyn))
+        __rela_end = .;
+    }
+
     .data : ALIGN(16) {
         _sdata = .;
         *(.data .data.*)
@@ -72,6 +84,13 @@ SECTIONS
         KEEP(*(.percpu.template.end))
     }
 
+    ASSERT(_head == VM_LOAD_ADDRESS,
+           "boot.S load-bias constant must match VM_LOAD_ADDRESS")
+    ASSERT((__rela_end - __rela_start) % 12 == 0,
+           "PIE relocation table must contain 12-byte Elf32_Rela entries")
+    ASSERT(__percpu_runtime_end - __percpu_runtime_start >= SIZEOF(.percpu.template),
+           "per-CPU runtime area must fit the CPU-area template")
+
     /* The CPU-local template is optional for the standalone boot slice. */
     ASSERT(!DEFINED(__CPU_LOCAL_AREA_PREFIX) ||
            __CPU_LOCAL_AREA_PREFIX == ADDR(.percpu.template),
@@ -86,6 +105,17 @@ SECTIONS
         *(.sbss .sbss.* .scommon)
         *(.bss .bss.*)
         *(COMMON)
+
+        /*
+         * One runtime CPU area for the single boot hart. It lives in BSS so
+         * boot clears it; its size is the exact template size rounded up to
+         * the template alignment, published before ax-runtime binds the CPU.
+         */
+        . = ALIGN(MAX(64, ALIGNOF(.percpu.template)));
+        __percpu_runtime_start = .;
+        . += SIZEOF(.percpu.template);
+        . = ALIGN(MAX(64, ALIGNOF(.percpu.template)));
+        __percpu_runtime_end = .;
 
         . = ALIGN(16);
         __cpu0_stack = .;

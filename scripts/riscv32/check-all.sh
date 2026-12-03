@@ -14,7 +14,8 @@ cd "$repo_root"
 for check in \
     check-qemu-rv32-boot.sh \
     check-qemu-rv32-tick.sh \
-    check-qemu-rv32-sched.sh; do
+    check-qemu-rv32-sched.sh \
+    check-qemu-rv32-hello.sh; do
     echo "==> $check"
     "./scripts/riscv32/$check"
 done

@@ -6,6 +6,10 @@
 //! then preempts the busy low-priority worker while the higher workers wake
 //! from staged sleeps.
 //!
+//! A second phase runs two equal-priority round-robin peers on the same CPU and
+//! records which peer owns each sample, so the tick-driven quantum rotation is
+//! observable instead of only being read back from the policy API.
+//!
 //! This is the bare-metal counterpart of `apps/arceos/rt-sched-demo` (riscv64
 //! std build); keep the observable output in sync so the two runs stay comparable.
 //! shortcut: the demo body is mirrored rather than shared until a no_std demo
@@ -46,6 +50,17 @@ const LOW_BUSY_MS: u64 = 120;
 const HIGH_WAKE_DELAY_MS: u64 = 40;
 const MID_WAKE_DELAY_MS: u64 = 80;
 const MONITOR_TICK_MS: u64 = 20;
+
+/// Round-robin peers share this RT priority; a peer with no equal-priority
+/// companion keeps the CPU, so the pair is what proves rotation.
+const RR_PRIORITY: u8 = 3;
+/// The scheduler expires a quantum on periodic ticks (10 ms here), so a shorter
+/// slice cannot be observed on this platform.
+const RR_QUANTUM_MS: u64 = 10;
+const RR_BUSY_MS: u64 = 80;
+/// Spin iterations between two slice samples. One quantum holds many samples,
+/// so a rotation shows up as a change of the sampling peer.
+const RR_SAMPLE_SPINS: usize = 512;
 
 struct TaskStats {
     /// Task-body entries; actual context switches are reported by SCHED_SWITCHES.
@@ -264,6 +279,67 @@ fn spawn_worker(
         .expect("spawn FIFO worker")
 }
 
+/// Runs two equal-priority round-robin peers and reports how many non-adjacent
+/// slices each one owned.
+///
+/// Both peers sample a shared log while they busy-wait; the log is then cut
+/// into maximal runs of one peer. Without quantum rotation the second peer
+/// would only run after the first one finished, so it would own zero or one
+/// slice; with rotation each peer owns several.
+fn round_robin_phase() {
+    let samples: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut handles = Vec::new();
+    for id in 0..2u8 {
+        let samples = Arc::clone(&samples);
+        let name = if id == 0 { "rr-a" } else { "rr-b" };
+        handles.push(
+            thread::Builder::new()
+                .name(String::from(name))
+                .stack_size(TASK_STACK_SIZE)
+                .policy(SchedPolicy::RoundRobin {
+                    priority: RR_PRIORITY,
+                    quantum_ms: RR_QUANTUM_MS,
+                })
+                .spawn(move || {
+                    let entry = Instant::now();
+                    while entry.elapsed() < Duration::from_millis(RR_BUSY_MS) {
+                        for _ in 0..RR_SAMPLE_SPINS {
+                            spin_loop();
+                        }
+                        samples.lock().push(id);
+                    }
+                })
+                .expect("spawn round-robin peer"),
+        );
+    }
+    for handle in handles {
+        handle.join().expect("join round-robin peer");
+    }
+
+    let samples = samples.lock().clone();
+    let mut slices: Vec<(u8, usize)> = Vec::new();
+    for &id in &samples {
+        match slices.last_mut() {
+            Some((last, count)) if *last == id => *count += 1,
+            _ => slices.push((id, 1)),
+        }
+    }
+    let peer_a = slices.iter().filter(|(id, _)| *id == 0).count();
+    let peer_b = slices.iter().filter(|(id, _)| *id == 1).count();
+    println!(
+        "ROUND_ROBIN_SLICES peer_a={peer_a} peer_b={peer_b} samples={}",
+        samples.len()
+    );
+    assert!(
+        peer_a >= 2,
+        "round-robin peer a must own at least two slices"
+    );
+    assert!(
+        peer_b >= 2,
+        "round-robin peer b must own at least two slices"
+    );
+}
+
 fn print_summary(name: &str, task: &TaskStats) {
     println!(
         "SUMMARY task={name} runs={} run_wall_ns={} wake_latency_ns={}",
@@ -342,6 +418,8 @@ pub extern "C" fn main() {
         low_by_monitor >= 2,
         "monitor ticks must preempt the low worker"
     );
+
+    round_robin_phase();
 
     let metrics = qperf_runtime_scheduler_metrics_snapshot();
     println!(

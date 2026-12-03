@@ -5,6 +5,10 @@
 # low, high and mid must preempt the busy low worker, and every task must
 # report its run count, wall time and wake latency before QEMU_RV32_SCHED_OK.
 #
+# Round-robin gate: two equal-priority RR peers must each own at least two
+# non-adjacent slices, which is what a tick-driven quantum rotation looks like.
+# FIFO peers at the same priority own one slice each and fail this check.
+#
 # Usage: ./scripts/riscv32/check-qemu-rv32-sched-app.sh
 # Requires: the repository Rust nightly toolchain with the riscv32 target and
 # qemu-system-riscv32 on PATH.
@@ -33,4 +37,5 @@ grep -qE 'SUMMARY task=mid runs=1 run_wall_ns=[0-9]+ wake_latency_ns=[0-9]+' "$l
 grep -qE 'SUMMARY task=low runs=1 run_wall_ns=[0-9]+ wake_latency_ns=[0-9]+' "$log"
 grep -qE 'SUMMARY task=monitor runs=[1-9][0-9]* run_wall_ns=[0-9]+ wake_latency_ns=[0-9]+' "$log"
 grep -qE 'TASK_RUNS total=[1-9][0-9]*' "$log"
+grep -qE 'ROUND_ROBIN_SLICES peer_a=([2-9]|[1-9][0-9]+) peer_b=([2-9]|[1-9][0-9]+) samples=[1-9][0-9]*' "$log"
 grep -qE 'SCHED_SWITCHES total=[1-9][0-9]* preempted=[1-9][0-9]* yield=[0-9]+ blocked=[0-9]+ exited=[0-9]+' "$log"

@@ -30,7 +30,7 @@ P4_PROBE=sched scripts/p4/hello.sh check "$port"
 | `alarm_to_isr_latch` | 独立 P4 裸机镜像，SYSTIMER TARGET0 逐次设置 2 ms 单次 alarm，测 256 次；确认 IRQ 后在 ISR 内锁存同一 UNIT0 | 16 MHz ticks（62.5 ns/tick）；包含软件入口和锁存开销，不是外部信号到第一条指令的纯硬件延迟 |
 | `P4_TICK` | 独立 P4 裸机镜像，1 kHz 周期模式，1,001 个 `mcycle` 采样得到 1,000 个区间 | ns；峰峰抖动 = max − min，另输出相对 1 ms 的绝对偏差直方图；不是 ArceOS 负载下的 tick |
 
-`P4_TICK_JITTER_ABS_NS` 的桶不累计，区间依次为 `[0,250]`、`(250,500]`、`(500,1000]`、`(1000,5000]` 和 `(5000,+∞)` ns。`PERF`/`PERF_CLOCK` 在各自计时结束后输出；`p99` 是 nearest-rank（升序第 `ceil(0.99 × n)` 个样本），未扣除打点开销。P4 ArceOS 的周期换算使用同次运行的 100 ms SYSTIMER 校准。QEMU `mcycle` 是模拟值，不做板载频率换算。没有外部逻辑分析仪数据；定时唤醒及 ISR 锁存数据不能替代项目文档里的 GPIO 波形。
+`P4_TICK_JITTER_ABS_NS` 的桶不累计，区间依次为 `[0,250]`、`(250,500]`、`(500,1000]`、`(1000,5000]` 和 `(5000,+∞)` ns。`PERF`/`PERF_CLOCK` 在各自计时结束后输出；`p99` 是 nearest-rank（升序第 `ceil(0.99 × n)` 个样本），未扣除打点开销。P4 ArceOS 的周期换算使用同次运行的 100 ms SYSTIMER 校准。QEMU `mcycle` 是模拟值，不做板载频率换算。外部 GPIO 波形本期未测，不是本项目的验收门槛；定时唤醒及 ISR 锁存数据仍不等同于外部物理时延。
 
 ## 2026-12-04 基线
 

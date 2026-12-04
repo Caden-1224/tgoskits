@@ -58,9 +58,24 @@ scripts/p4/hello.sh check COM5
 - `P4_TICK_OK` 仅在所有 1000 个间隔均落在 950–1050 µs、平均值落在 990–1010 µs、SYSTIMER 观测窗口落在 999–1003 ms 时输出（起始 comparator 相位及主程序观测允许少量误差）。故漏掉一个 tick、重复中断、2 kHz 或明显异常抖动均不能通过。`check` 要求启动及成功标记各一次且无失败或重启；超时退出非零。
 - 此处测量的是**空载裸机 ISR 到达间隔**，CPU 周期相对板上同一 XTAL 基准，不是外部示波器绝对频率、ISR 执行耗时、负载下抖动或 ArceOS 抢占延迟。探针运行结束即关闭周期中断，不证明长期稳定性或任务调度。
 
+## ArceOS FIFO 调度（仅 v3.x ROM 直启）
+
+```bash
+export P4_PROBE=sched
+scripts/p4/hello.sh build
+scripts/p4/hello.sh flash COM5
+scripts/p4/hello.sh check COM5
+```
+
+在仓库根目录执行。`check` 要求 ArceOS 报告 `platform = esp32p4`、三个 FIFO 工作者按 `high,mid,low` 运行、高/中优先级和监控线程抢占忙等中的低优先级线程、输出每任务和全局调度数据，最后恰好一次 `P4_SCHED_OK`。镜像、ELF 和链接 map 保存在 `target/p4/arceos/`。这条路径不支持 `--idf` 或旧 revision；旧探针的 IDF 回退不变。
+
+- **启动与内存**：`os/arceos/configs/esp32p4.toml` 复用 axbuild 的裸机 RV32 构建入口。ROM 直接从 `0x40000000` 映射 flash；magic 后在 `+8` 进入 `_head`。代码和只读数据在 flash 执行或读取（XIP）；保留 `0x2000` 处的失效启动头，避免 ROM 误选旧 IDF。启动代码通过非缓存别名复制 `.data` 到 L2MEM、清 `.bss` 并安装单核 CPU-local 区。启动栈 32 KiB；其余栈和堆也只使用 `0x4ff80000..0x4ffa96b0`，不需要 PSRAM。目标用 RV32IMAC 软浮点 ABI：P4 有 F 扩展，但当前 RV32 任务切换不保存 FP 寄存器。
+- **中断**：运行时复用 SYSTIMER/CLIC 单源路由，按 ArceOS clockevent 的绝对 deadline 设置单次比较器（调度 tick 配置 1 ms），不使用测量探针的固定周期 ISR。RV32 trap 入口在任务栈保存整数寄存器和机器 CSR；先以 MIE 关闭的 `mret` 退出 CLIC 的活动等级，再进入公共 IRQ dispatch，避免切去另一任务后旧 CLIC 等级屏蔽同源中断。最终返回恢复原 `mcause`、`mstatus`、`mepc`。不支持 CPU1、嵌套中断或用户态。
+- **调度**：复用 `qemu-rv32-sched` 的 FIFO 场景，不在 P4 上运行 QEMU 的 RR 阶段。调度表容量 32，服务线程与 demo 线程使用 8 KiB 栈。`runs` 是任务体入口次数；`run_wall_ns` 是墙钟时间（忙等任务包含被抢占的时间），不是 CPU 执行时间。`wake_latency_ns` 是软件睡眠到期至恢复的延迟，不是硬件 IRQ 响应时间；`SCHED_SWITCHES` 是全局切换快照。不同平台的主频、时钟与串口开销不同，不能用绝对值横比性能。
+
 ## 地址和启动契约
 
-- v3.x 使用 `0x4ff80000..0x4ffa96b0`，避开 L2 cache 的最大分区和 ROM 保留缓冲区；旧版使用 `0x4ff00000..0x4ff296b0`。`.text`、`.rodata`、`.data`、`.bss`、16 KiB `.stack` 和剩余的 `.heap` 见 `p4-hello.map`。
+- 旧 hello 及 CLIC/tick 探针的 v3.x RAM 窗口为 `0x4ff80000..0x4ffa96b0`，避开 L2 cache 的最大分区和 ROM 保留缓冲区；旧版使用 `0x4ff00000..0x4ff296b0`。`.text`、`.rodata`、`.data`、`.bss`、16 KiB `.stack` 和剩余的 `.heap` 见 `p4-hello.map`。
 - TCM `0x30100000..0x30102000`、HP MMIO `0x50000000..0x50100000`、LP MMIO `0x50110000..0x50130000` 不放置可加载段。UART0、TIMG0 和 LP_WDT 的寄存器只在平台层访问。
 - 直启加载器通过片内 RAM 的非缓存别名复制 `.text/.rodata/.data`，同步后跳到 `_start`。ESP-IDF 从 `.flash.appdesc` 和 `.flash.entry` 建立两个 Flash 映射，并用 `_idf_start` 跳到同一个 RAM 入口。`_start` 保持中断关闭，设置启动栈，清 `.bss`；`p4-hello` 检查数据段及看门狗状态后才输出标记。`p4-clic` 和 `p4-tick` 检查看门狗和中断语义，不单独检查 `.data`。`.rodata` 末尾按 4 字节对齐，即使 `.data` 为空也满足直启加载器整字复制的约束。
 

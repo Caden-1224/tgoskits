@@ -68,6 +68,9 @@ pub(crate) fn initialize_primary(cpu_id: usize) -> Result<(), TaskError> {
     // of leaving an independent hard-coded 10 ms balance deadline active.
     let config = TaskSystemConfig::new(ax_hal::cpu_num())
         .with_balance_interval_ns(crate::build_info::SCHEDULER_TICK_INTERVAL_NANOS);
+    // The MCU's on-chip heap cannot hold the default 4096-entry scheduler tables.
+    #[cfg(all(feature = "esp32p4", target_arch = "riscv32"))]
+    let config = config.with_thread_capacity(32);
     let capacities = (0..config.cpu_count())
         .map(|cpu| ax_hal::topology::cpu_capacity(cpu).ok_or(TaskError::InvalidConfiguration))
         .collect::<Result<Vec<_>, _>>()?;
@@ -128,12 +131,12 @@ pub(crate) fn publish_current_cpu_online() -> Result<PublishedCpuOnline, TaskErr
 
 /// Starts the single ordinary-context worker for scheduler callbacks/reaping.
 pub(crate) fn start_deferred_task_work_service() -> Result<(), TaskError> {
-    ax_task::runtime::service::start_deferred_task_work_service()
+    ax_task::runtime::service::start_deferred_task_work_service(runtime_task_stack_size())
 }
 
 /// Creates this CPU's PREEMPT_RT-style soft-timer service before timer IRQs.
 pub(crate) fn start_current_ktimer_service() -> Result<(), TaskError> {
-    ax_task::runtime::service::start_current_ktimer_service()
+    ax_task::runtime::service::start_current_ktimer_service(runtime_task_stack_size())
 }
 
 /// Runs the owner CPU's scheduler/idle handshake forever.

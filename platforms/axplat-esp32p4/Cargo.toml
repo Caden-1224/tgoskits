@@ -8,6 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+arceos = ["dep:ax-cpu", "dep:ax-plat", "dep:ax-percpu", "dep:cpu-local", "dep:ax-lazyinit"]
+
+[dependencies]
+ax-cpu = { workspace = true, optional = true }
+ax-plat = { workspace = true, optional = true }
+ax-percpu = { workspace = true, optional = true }
+cpu-local = { workspace = true, optional = true }
+ax-lazyinit = { workspace = true, optional = true }
+
 [[example]]
 name = "p4-hello"
 test = false
@@ -26,3 +36,8 @@ bench = false
 [[package.metadata.clippy.configurations]]
 name = "esp32p4"
 target = "riscv32imafc-unknown-none-elf"
+
+[[package.metadata.clippy.configurations]]
+name = "arceos"
+features = ["arceos"]
+target = "riscv32imac-unknown-none-elf"

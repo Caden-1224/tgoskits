@@ -43,9 +43,11 @@ host-test = [
 pmu = ["ax-cpu/pmu"]
 default = []
 ipi = []
+esp32p4 = ["dep:axplat-esp32p4"]
 
 [target.'cfg(target_arch = "riscv32")'.dependencies]
 axplat-qemu-riscv32 = { workspace = true, features = ["axplat"] }
+axplat-esp32p4 = { version = "0.1.0", path = "../../../../platforms/axplat-esp32p4", optional = true, features = ["arceos"] }
 
 # The dynamic platform (someboot/somehal) has no riscv32 M-mode backend.
 [target.'cfg(not(target_arch = "riscv32"))'.dependencies]

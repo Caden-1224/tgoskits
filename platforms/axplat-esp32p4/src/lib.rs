@@ -4,11 +4,36 @@
 
 mod clic;
 
-use core::{arch::global_asm, hint::spin_loop, ptr::without_provenance_mut};
+use core::{hint::spin_loop, ptr::without_provenance_mut};
 
 pub use clic::{ClicProbeError, TickProbeError, TickReport, probe_clic_timer, probe_periodic_tick};
 
-global_asm!(include_str!("boot.S"));
+#[cfg(not(feature = "arceos"))]
+core::arch::global_asm!(include_str!("boot.S"));
+
+#[cfg(feature = "arceos")]
+#[path = "../../rv32-m-atomic.rs"]
+mod atomic;
+#[cfg(feature = "arceos")]
+mod kernel_boot;
+#[cfg(feature = "arceos")]
+mod runtime;
+#[cfg(feature = "arceos")]
+pub use kernel_boot::*;
+#[cfg(feature = "arceos")]
+pub use runtime::init_trap;
+
+/// This platform has no persistent epoch clock.
+#[cfg(feature = "arceos")]
+pub fn try_init_epoch_offset(_epoch_time_nanos: u64) -> bool {
+    false
+}
+
+fn supported_revision() -> bool {
+    // ESP-IDF efuse_ll_get_chip_wafer_version_major: identical read-only layout before v3.
+    let revision = read_reg(0x5012_d04c);
+    ((revision >> 21) & 4) | ((revision >> 4) & 3) == 3
+}
 
 // ESP32-P4 TRM: UART, Timer Group and Low-Power Watchdog registers.
 const UART0: usize = 0x500c_a000;

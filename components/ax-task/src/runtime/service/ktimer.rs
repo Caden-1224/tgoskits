@@ -19,7 +19,7 @@ use crate::{
 /// The runtime calls this exactly once after the rq becomes online and before
 /// enabling local timer IRQs. The thread is bound to that CPU, runs at Linux's
 /// low FIFO kernel-worker priority, and sleeps on the CPU's sticky IRQ event.
-pub fn start_current_ktimer_service() -> Result<(), TaskError> {
+pub fn start_current_ktimer_service(stack_size: usize) -> Result<(), TaskError> {
     validate_task_context()?;
     let system = runtime_task_system()?;
     let remote = {
@@ -38,6 +38,7 @@ pub fn start_current_ktimer_service() -> Result<(), TaskError> {
         RtPriority::new(1).expect("Linux low FIFO priority must remain representable"),
     );
     let worker = match ThreadBuilder::new(alloc::format!("ktimers/{}", owner.as_u32()))
+        .stack_size(stack_size)
         .policy(policy)
         .affinity(affinity)
         .spawn(move || ktimer_service_entry(owner))

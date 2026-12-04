@@ -61,17 +61,19 @@ pub fn notify_address_space_reclaim() {
 /// A runtime must call this once after publishing its primary scheduler CPU and
 /// before allowing ordinary application threads to exit. The service is the
 /// only consumer of deferred Deadline, exit, and destruction work.
-pub fn start_deferred_task_work_service() -> Result<(), TaskError> {
+pub fn start_deferred_task_work_service(stack_size: usize) -> Result<(), TaskError> {
     let system = runtime_task_system()?;
     system.begin_task_work_worker_install()?;
-    let worker =
-        match ThreadBuilder::new(String::from("ax-task-reaper")).spawn(task_work_service_entry) {
-            Ok(worker) => worker,
-            Err(error) => {
-                system.cancel_task_work_worker_install();
-                return Err(error);
-            }
-        };
+    let worker = match ThreadBuilder::new(String::from("ax-task-reaper"))
+        .stack_size(stack_size)
+        .spawn(task_work_service_entry)
+    {
+        Ok(worker) => worker,
+        Err(error) => {
+            system.cancel_task_work_worker_install();
+            return Err(error);
+        }
+    };
     #[cfg(feature = "fault-injection")]
     TASK_WORK_THREAD.store(worker.id().as_u64(), core::sync::atomic::Ordering::Release);
     worker.detach();

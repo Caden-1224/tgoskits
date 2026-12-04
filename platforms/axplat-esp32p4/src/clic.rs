@@ -9,7 +9,7 @@ use core::{
 use crate::{read_reg, write_reg};
 
 const CLIC: usize = 0x2080_0000;
-const TIMER_IRQ: usize = 16;
+pub(crate) const TIMER_IRQ: usize = 16;
 const TIMER_CLIC_CTRL: usize = CLIC + 0x1000 + 4 * TIMER_IRQ;
 const TIMER_ROUTE: usize = 0x500d_60d4; // CORE0_SYSTIMER_TARGET0_INT_MAP_REG
 const LEVEL: u32 = 0x3f;
@@ -254,11 +254,7 @@ fn cycle() -> u32 {
 /// Call on HP CPU0 in ESP32-P4 M-mode startup with MIE off, CPU1 parked, and exclusive
 /// ownership of the CLIC, Interrupt Matrix and SYSTIMER.
 unsafe fn init_timer_irq() -> bool {
-    // ESP-IDF efuse_ll_get_chip_wafer_version_major: RD_MAC_SYS_2 is read-only
-    // and has the same layout in hw_ver1 and hw_ver3. Never program eFuses.
-    let revision = read_reg(0x5012_d04c);
-    let major = ((revision >> 21) & 4) | ((revision >> 4) & 3);
-    if major != 3 {
+    if !crate::supported_revision() {
         return false;
     }
     // SAFETY: Exclusive CPU0 trap setup. The entry is 64-byte aligned and preserves interrupted
@@ -273,6 +269,13 @@ unsafe fn init_timer_irq() -> bool {
         );
     }
 
+    setup_timer_route();
+    configure_line(TIMER_IRQ, LEVEL, true);
+    true
+}
+
+// CPU0 boot only: no IRQ delivery until the caller publishes its trap route.
+pub(crate) fn setup_timer_route() {
     write_reg(CLIC, 3); // v3 MNLBITS=3; leave the other mode fields at zero.
     // TRM §2.9.2.6: aligned word accesses atomically cover IP/IE/ATTR/CTL.
     // IE=0 disables delivery; IP=0 clears edge pending (level pending follows the source).
@@ -293,8 +296,27 @@ unsafe fn init_timer_irq() -> bool {
     write_reg(INT_ENA, 0);
     write_reg(INT_CLR, TARGET0);
     write_reg(TIMER_ROUTE, TIMER_IRQ as u32);
-    configure_line(TIMER_IRQ, LEVEL, true);
-    true
+}
+
+#[cfg(feature = "arceos")]
+pub(crate) fn set_timer_line(enabled: bool) {
+    configure_line(TIMER_IRQ, LEVEL, enabled);
+}
+
+#[cfg(feature = "arceos")]
+pub(crate) fn program_oneshot(deadline: u64) {
+    write_reg(TIMER_CONF, RUN_UNIT0);
+    write_reg(INT_CLR, TARGET0);
+    write_reg(ALARM_CONF, 0);
+    load_alarm(deadline);
+    write_reg(INT_ENA, TARGET0);
+}
+
+#[cfg(feature = "arceos")]
+pub(crate) fn cancel_oneshot() {
+    write_reg(TIMER_CONF, RUN_UNIT0);
+    write_reg(INT_ENA, 0);
+    write_reg(INT_CLR, TARGET0);
 }
 
 /// Disable delivery and release the selected timer route.
@@ -326,7 +348,7 @@ fn pulse_reset(addr: usize, bit: u32) {
     write_reg(addr, prev);
 }
 
-fn counter() -> u64 {
+pub(crate) fn counter() -> u64 {
     write_reg(UNIT0_OP, 1 << 30);
     while read_reg(UNIT0_OP) & (1 << 29) == 0 {
         spin_loop();
@@ -336,7 +358,10 @@ fn counter() -> u64 {
 
 fn arm_alarm() {
     write_reg(TIMER_CONF, RUN_UNIT0);
-    let deadline = counter() + ALARM_DELAY;
+    load_alarm(counter() + ALARM_DELAY);
+}
+
+fn load_alarm(deadline: u64) {
     write_reg(ALARM_HI, (deadline >> 32) as u32 & 0xf_ffff);
     write_reg(ALARM_LO, deadline as u32);
     write_reg(ALARM_LOAD, 1);

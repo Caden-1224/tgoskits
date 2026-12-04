@@ -1,4 +1,4 @@
-//! 64-bit atomic fallbacks for RV32IMAC.
+//! 64-bit atomic fallbacks for single-core RV32 M-mode.
 //!
 //! RV32IMAC has no native 64-bit atomics. The workspace target description
 //! advertises max-atomic-width=64 so that shared kernel code can keep using

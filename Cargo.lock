@@ -1105,6 +1105,7 @@ dependencies = [
  "ax-sync",
  "axbacktrace",
  "axplat-dyn",
+ "axplat-esp32p4",
  "axplat-qemu-riscv32",
  "cfg-if",
  "cpu-local",
@@ -1660,6 +1661,13 @@ dependencies = [
 [[package]]
 name = "axplat-esp32p4"
 version = "0.1.0"
+dependencies = [
+ "ax-cpu",
+ "ax-lazyinit",
+ "ax-percpu",
+ "ax-plat",
+ "cpu-local",
+]
 
 [[package]]
 name = "axplat-qemu-riscv32"

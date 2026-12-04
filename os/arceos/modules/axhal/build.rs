@@ -33,8 +33,12 @@ fn gen_selected_platform() -> Result<()> {
 }
 
 fn default_platform_crate() -> &'static str {
-    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("riscv32") {
-        DEFAULT_RISCV32_PLATFORM_CRATE
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("riscv32") {
+        if env::var_os("CARGO_FEATURE_ESP32P4").is_some() {
+            "axplat_esp32p4"
+        } else {
+            DEFAULT_RISCV32_PLATFORM_CRATE
+        }
     } else {
         DEFAULT_PLATFORM_CRATE
     }

@@ -1,4 +1,4 @@
-//! Real-time scheduling demo for ArceOS on QEMU RV32 (bare M-mode).
+//! Real-time scheduling demo for ArceOS on QEMU RV32 and ESP32-P4.
 //!
 //! Three FIFO workers (priority 10 / 5 / 1) are parked on a
 //! [`PriorityWaitQueue`] in low-to-high order by a start gate, so the wake
@@ -6,7 +6,7 @@
 //! then preempts the busy low-priority worker while the higher workers wake
 //! from staged sleeps.
 //!
-//! A second phase runs two equal-priority round-robin peers on the same CPU and
+//! On QEMU, a second phase runs two equal-priority round-robin peers on the same CPU and
 //! records which peer owns each sample, so the tick-driven quantum rotation is
 //! observable instead of only being read back from the policy API.
 //!
@@ -40,26 +40,33 @@ const MONITOR_PRIORITY: u8 = 20;
 const MAIN_PRIORITY: u8 = 99;
 
 const WORKER_COUNT: usize = 3;
-/// Explicit small stacks keep worker stacks within the P4 per-task budget;
-/// the runtime default (256 KiB) still applies to the main thread.
+/// Explicit stack budget for the demo workers and monitor.
+#[cfg(feature = "esp32p4")]
+const TASK_STACK_SIZE: usize = 8 * 1024;
+#[cfg(not(feature = "esp32p4"))]
 const TASK_STACK_SIZE: usize = 16 * 1024;
 
 /// The low worker stays busy long enough to be preempted by every other task.
-const LOW_BUSY_MS: u64 = 120;
-/// Second sleeps, woken while the low worker is busy.
-const HIGH_WAKE_DELAY_MS: u64 = 40;
-const MID_WAKE_DELAY_MS: u64 = 80;
-const MONITOR_TICK_MS: u64 = 20;
+const LOW_BUSY_MS: u64 = if cfg!(feature = "esp32p4") { 400 } else { 120 };
+/// Second sleeps, woken while the low worker is busy. ROM XIP at 40 MHz
+/// needs more time to dispatch all the workers before these deadlines.
+const HIGH_WAKE_DELAY_MS: u64 = if cfg!(feature = "esp32p4") { 120 } else { 40 };
+const MID_WAKE_DELAY_MS: u64 = if cfg!(feature = "esp32p4") { 240 } else { 80 };
+const MONITOR_TICK_MS: u64 = if cfg!(feature = "esp32p4") { 40 } else { 20 };
 
 /// Round-robin peers share this RT priority; a peer with no equal-priority
 /// companion keeps the CPU, so the pair is what proves rotation.
+#[cfg(not(feature = "esp32p4"))]
 const RR_PRIORITY: u8 = 3;
 /// The scheduler expires a quantum on periodic ticks (10 ms here), so a shorter
 /// slice cannot be observed on this platform.
+#[cfg(not(feature = "esp32p4"))]
 const RR_QUANTUM_MS: u64 = 10;
+#[cfg(not(feature = "esp32p4"))]
 const RR_BUSY_MS: u64 = 80;
 /// Spin iterations between two slice samples. One quantum holds many samples,
 /// so a rotation shows up as a change of the sampling peer.
+#[cfg(not(feature = "esp32p4"))]
 const RR_SAMPLE_SPINS: usize = 512;
 
 struct TaskStats {
@@ -142,6 +149,7 @@ struct DemoShared {
     stats: DemoStats,
     start: PriorityWaitQueue,
     wake: PriorityWaitQueue,
+    busy_started: PriorityWaitQueue,
     start_turn: AtomicUsize,
     wake_generation: AtomicUsize,
 }
@@ -152,6 +160,7 @@ impl DemoShared {
             stats: DemoStats::new(),
             start: PriorityWaitQueue::new(),
             wake: PriorityWaitQueue::new(),
+            busy_started: PriorityWaitQueue::new(),
             start_turn: AtomicUsize::new(0),
             wake_generation: AtomicUsize::new(0),
         }
@@ -177,6 +186,7 @@ fn worker(shared: Arc<DemoShared>, name: &'static str, index: usize, priority: u
 
     if name == "low" {
         stats.low_busy.store(true, Ordering::Release);
+        shared.busy_started.notify_all();
         while entry.elapsed() < Duration::from_millis(LOW_BUSY_MS) {
             spin_loop();
         }
@@ -187,6 +197,11 @@ fn worker(shared: Arc<DemoShared>, name: &'static str, index: usize, priority: u
         task.run_wall_ns
             .fetch_add(entry.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
+        // Arm the timed wakeups only after the low worker starts. On XIP the
+        // start gate itself can take longer than the first sleep interval.
+        shared
+            .busy_started
+            .wait_until(|| stats.low_busy.load(Ordering::Acquire));
         let wake_after = Duration::from_millis(if name == "high" {
             HIGH_WAKE_DELAY_MS
         } else {
@@ -232,8 +247,8 @@ fn monitor(shared: Arc<DemoShared>) {
         }
     }
 
-    // High and mid are sleeping. Raise the monitor above the low worker so
-    // its periodic ticks preempt the busy low-priority workload.
+    // High and mid are waiting for the busy interval to start. Raise the monitor
+    // above the low worker so its periodic wakes preempt the workload.
     thread::set_current_policy(SchedPolicy::Fifo {
         priority: MONITOR_PRIORITY,
     })
@@ -286,6 +301,7 @@ fn spawn_worker(
 /// into maximal runs of one peer. Without quantum rotation the second peer
 /// would only run after the first one finished, so it would own zero or one
 /// slice; with rotation each peer owns several.
+#[cfg(not(feature = "esp32p4"))]
 fn round_robin_phase() {
     let samples: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let mut handles = Vec::new();
@@ -419,6 +435,7 @@ pub extern "C" fn main() {
         "monitor ticks must preempt the low worker"
     );
 
+    #[cfg(not(feature = "esp32p4"))]
     round_robin_phase();
 
     let metrics = qperf_runtime_scheduler_metrics_snapshot();
@@ -438,5 +455,9 @@ pub extern "C" fn main() {
         metrics.task.context_switches_preempted > 0,
         "timer-driven preemption must be observable"
     );
-    println!("QEMU_RV32_SCHED_OK");
+    if cfg!(feature = "esp32p4") {
+        println!("P4_SCHED_OK");
+    } else {
+        println!("QEMU_RV32_SCHED_OK");
+    }
 }

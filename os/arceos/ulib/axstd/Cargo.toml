@@ -29,6 +29,7 @@ arceos = ["paging", "std-compat", "smp"]
 # SMP, TLS and fd; use it with `default-features = false` so no default capability
 # is re-enabled.
 arceos-bare = ["alloc", "ax-alloc/tlsf"]
+esp32p4 = ["arceos-bare", "ax-runtime/esp32p4"]
 efi = ["ax-runtime/efi"]
 efi-handoff = ["ax-runtime/efi-handoff"]
 

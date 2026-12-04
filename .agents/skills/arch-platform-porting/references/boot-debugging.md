@@ -327,6 +327,8 @@ ESP32-P4 裸机启动从[板级构建、烧录与启动契约](../../../../platf
 
 P4 HP 核仅支持 CLIC 模式（`mtvec.MODE=3`），不可套用 QEMU RV32 的 CLINT/PLIC 分派。`P4_PROBE=clic scripts/p4/hello.sh ...` 在 v3.x 验证 SYSTIMER TARGET0 → CPU0 Matrix → CLIC ID 16 的非向量电平中断；`P4_CLIC_OK masked=1 returned=2 repeats=0` 要求同等级阈值下已挂起却未进入，降阈值后两次单次 alarm 均恰好返回一次且 pending 清零。旧 revision 的 cfg/阈值寄存器布局不同；不要用普通 `mie` 或 PLIC claim/complete 清除 CLIC。该裸机入口只保存其使用的寄存器，不能直接用于调用 Rust 调度器的通用入口。`P4_PROBE=tick` 复用同一条中断路由，开启 SYSTIMER TARGET0 硬件周期模式（16 MHz/16000），在 ISR 内用固定数组采集 1001 次 `mcycle` 时间戳，前台校准与统计 1000 个间隔并验证 `P4_TICK_OK`。周期数据是本板固定时钟下的裸机到达抖动，不是调度延迟。若 `.data` 为空且 `.rodata` 末尾非整字对齐，直启载荷无法复制；链接脚本必须将 `.rodata` 末尾对齐至 4 字节。
 
+`P4_PROBE=sched scripts/p4/hello.sh ...` 使用 ROM 的 flash XIP 和 L2MEM 数据/栈/堆运行单核 ArceOS。此配置使用 RV32IMAC 软浮点 ABI；不要在不保存 FP 上下文的 RV32 任务上使用 ILP32F。CLIC 运行时 trap 保存完整整数现场与 `mcause`，先用 MIE 关闭的 `mret` 恢复前一中断等级，再允许公共 IRQ 路径切换任务，最后用保存的 CSR 返回。裸机 tick 探针测量的是周期模式；ArceOS 使用同一 SYSTIMER 的单次绝对 deadline 接口。若启动在调度器、服务线程或串口初始化处分配失败，先检查线程容量、服务栈预算和是否给无 runtime UART 的配置分配了串口邮箱，不扩大 ROM 保留内存区。
+
 ## RK3576 ROCK 4D 板卡
 
 维护中的 ROCK 4D 使用仓库设备树和能通过板卡运行器加载 StarryOS 映像及设备树的 U-Boot 固件。固件必须实现设备树声明的 PSCI 1.0 `smc`，否则即使映像和处理器拓扑正确也无法释放次处理器。

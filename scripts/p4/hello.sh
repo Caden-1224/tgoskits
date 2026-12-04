@@ -6,6 +6,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 platform=platforms/axplat-esp32p4
 espflash=${ESPFLASH:-espflash}
 triplet=riscv32imafc-unknown-none-elf
+triplet_base=riscv32imac-unknown-none-elf
 mode=${1:-}
 port=${2:-}
 probe=${P4_PROBE:-hello}
@@ -16,7 +17,8 @@ case $probe in
     hello) expected=P4_HELLO_OK; start='' ;;
     clic) expected='P4_CLIC_OK masked=1 returned=2 repeats=0'; start=P4_CLIC_START ;;
     tick) expected=P4_TICK_OK; start=P4_TICK_START ;;
-    *) fail 'P4_PROBE must be hello, clic or tick' ;;
+    sched) expected=P4_SCHED_OK; start='platform = esp32p4' ;;
+    *) fail 'P4_PROBE must be hello, clic, tick or sched' ;;
 esac
 example="p4-$probe"
 
@@ -41,6 +43,21 @@ flash_path() {
 }
 
 build_direct() {
+    if [[ $probe == sched ]]; then
+        local target_dir="$PWD/target/p4/arceos"
+        mkdir -p "$target_dir"
+        # Reuse axbuild's RV32 freestanding recipe, not its QEMU platform.
+        CARGO_TARGET_DIR="$target_dir" cargo xtask arceos build --preset qemu-riscv32 \
+            --package qemu-rv32-sched --config os/arceos/configs/esp32p4.toml
+        elf="$target_dir/$triplet_base/release/qemu-rv32-sched"
+        image="$target_dir/p4-sched.bin"
+        # The XIP linker script assigns flash LMAs, including the .data copy.
+        riscv64-linux-gnu-objcopy -O binary "$elf" "$image"
+        [[ $(od -An -tx1 -N8 "$image" | tr -d ' \n') == 1d04dbae1d04dbae ]] ||
+            fail 'Missing ROM direct boot magic in scheduler image'
+        echo "Map: $target_dir/p4-sched.map"
+        return
+    fi
     build v3
     local tmp entry payload_bytes image_bytes
     tmp=$(mktemp -d)
@@ -69,6 +86,7 @@ build_direct() {
 }
 
 build_idf() {
+    [[ $probe != sched ]] || fail 'The ArceOS scheduler image supports only v3.x ROM direct boot'
     build "$1"
     image="${map%.map}-idf.bin"
     "$espflash" save-image --chip esp32p4 --flash-size "$2" --min-chip-rev "$3" \
@@ -104,7 +122,9 @@ case $mode in
             *) fail "Unsupported ESP32-P4 revision major: $major" ;;
         esac
         print_image
-        "$espflash" write-bin --chip esp32p4 --port "$port" --baud 115200 \
+        flash_baud=115200
+        if [[ $probe == sched ]]; then flash_baud=460800; fi
+        "$espflash" write-bin --chip esp32p4 --port "$port" --baud "$flash_baud" \
             --non-interactive --skip-update-check 0x0 "$(flash_path "$image")"
         ;;
     monitor)
@@ -129,7 +149,19 @@ case $mode in
         fi
         [[ $(grep -Fxc "$expected" <<< "$output") == 1 ]] &&
             [[ $(grep -c '^rst:' <<< "$output") == 1 ]] &&
-            ! grep -Eq '^P4_.*FAILED' <<< "$output" || fail 'Probe failed, rebooted, or timed out'
+            ! grep -Eqi '^P4_.*FAILED|ARCEOS_PANIC_EMERGENCY|panicked at' <<< "$output" ||
+            fail 'Probe failed, rebooted, or timed out'
+        if [[ $probe == sched ]]; then
+            grep -Fxq 'WAIT_ORDER=low,mid,high' <<< "$output" &&
+                grep -Fxq 'TASK_ORDER=high,mid,low' <<< "$output" &&
+                grep -Eq '^PREEMPTIONS low_by_high=[1-9][0-9]* low_by_mid=[1-9][0-9]* low_by_monitor=([2-9]|[1-9][0-9]+)$' <<< "$output" &&
+                grep -Eq '^SCHED_SWITCHES total=[1-9][0-9]* preempted=[1-9][0-9]* ' <<< "$output" &&
+                ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Invalid P4 scheduler run'
+            for task in high mid low monitor; do
+                grep -Eq "^SUMMARY task=$task runs=[1-9][0-9]* run_wall_ns=[0-9]+ wake_latency_ns=[0-9]+$" <<< "$output" ||
+                    fail "Missing scheduler metrics for $task"
+            done
+        fi
         ;;
     *) fail 'Usage: hello.sh {build [direct|idf-v3|idf-legacy]|flash PORT [--idf]|monitor PORT|check PORT}' ;;
 esac

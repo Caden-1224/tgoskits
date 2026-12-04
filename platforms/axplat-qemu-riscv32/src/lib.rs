@@ -14,6 +14,7 @@
 pub mod config;
 
 #[cfg(target_arch = "riscv32")]
+#[path = "../../rv32-m-atomic.rs"]
 mod atomic;
 mod boot;
 pub mod console;

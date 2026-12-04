@@ -40,7 +40,11 @@ pub(crate) fn bare_build_target_for(target: &str) -> Option<CargoBuildTarget> {
             ]),
         });
     }
-    let arch = arch_spec_for_target(target)?;
+    // The P4 boot slice shares the bare target resolver, but is not an ArceOS platform yet.
+    let arch = match target {
+        "riscv32imafc-unknown-none-elf" => "riscv32",
+        _ => arch_spec_for_target(target)?.arch,
+    };
     Some(CargoBuildTarget {
         target: Path::new("scripts/targets/bare")
             .join(format!("{target}.json"))
@@ -52,7 +56,7 @@ pub(crate) fn bare_build_target_for(target: &str) -> Option<CargoBuildTarget> {
             "-Z".to_string(),
             "build-std=core,alloc".to_string(),
         ],
-        rustflags: match arch.arch {
+        rustflags: match arch {
             // LLVM 23 otherwise limits strict-alignment memcpy lowering to
             // four stores. Keep early-boot alignment while inlining aggregates.
             "aarch64" => vec!["-Cllvm-args=--max-store-memcpy=16".to_string()],

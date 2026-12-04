@@ -1,0 +1,68 @@
+//! ESP32-P4 HP CPU0 boot and early UART0 console.
+#![no_std]
+#![cfg(target_arch = "riscv32")]
+
+use core::{arch::global_asm, hint::spin_loop, ptr::without_provenance_mut};
+
+global_asm!(include_str!("boot.S"));
+
+// ESP32-P4 TRM: UART, Timer Group and Low-Power Watchdog registers.
+const UART0: usize = 0x500c_a000;
+const UART_STATUS: usize = UART0 + 0x1c;
+const TIMG0: usize = 0x500c_2000;
+const LP_WDT: usize = 0x5011_6000;
+const WDT_KEY: u32 = 0x50d8_3aa1;
+
+fn read_reg(addr: usize) -> u32 {
+    // SAFETY: All callers use aligned, readable 32-bit device registers outside Rust memory.
+    unsafe { without_provenance_mut::<u32>(addr).read_volatile() }
+}
+
+fn write_reg(addr: usize, value: u32) {
+    // SAFETY: All callers use aligned, writable 32-bit device registers outside Rust memory.
+    unsafe { without_provenance_mut::<u32>(addr).write_volatile(value) }
+}
+
+/// Print to the polling UART0 TX console configured by the bootloader.
+pub fn write_bytes(bytes: &[u8]) {
+    for &byte in bytes {
+        while (read_reg(UART_STATUS) >> 16) & 0xff >= 128 {
+            spin_loop();
+        }
+        write_reg(UART0, byte.into());
+    }
+}
+
+/// Stop the watchdogs inherited from boot and verify the new state.
+///
+/// # Safety
+/// Call only from HP CPU0 before enabling interrupts or taking ownership of
+/// the watchdog peripherals elsewhere. They must still be in their boot configuration.
+pub unsafe fn release_boot_watchdogs() -> bool {
+    const MWDT_CFG: usize = TIMG0 + 0x48;
+    const MWDT_PROTECT: usize = TIMG0 + 0x64;
+    const RWDT_CFG: usize = LP_WDT;
+    const RWDT_PROTECT: usize = LP_WDT + 0x18;
+    const SWD_CFG: usize = LP_WDT + 0x1c;
+    const SWD_PROTECT: usize = LP_WDT + 0x20;
+    const ENABLE: u32 = 1 << 31;
+    const MWDT_BOOT: u32 = 1 << 14;
+    const RWDT_BOOT: u32 = 1 << 12;
+    const SWD_AUTO_FEED: u32 = 1 << 18;
+
+    for (cfg, protect, boot) in [
+        (MWDT_CFG, MWDT_PROTECT, MWDT_BOOT),
+        (RWDT_CFG, RWDT_PROTECT, RWDT_BOOT),
+    ] {
+        write_reg(protect, WDT_KEY);
+        write_reg(cfg, read_reg(cfg) & !(ENABLE | boot));
+        write_reg(protect, 0);
+        if read_reg(cfg) & (ENABLE | boot) != 0 {
+            return false;
+        }
+    }
+    write_reg(SWD_PROTECT, WDT_KEY);
+    write_reg(SWD_CFG, read_reg(SWD_CFG) | SWD_AUTO_FEED);
+    write_reg(SWD_PROTECT, 0);
+    read_reg(SWD_CFG) & SWD_AUTO_FEED != 0
+}

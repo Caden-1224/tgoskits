@@ -6,7 +6,7 @@ mod clic;
 
 use core::{arch::global_asm, hint::spin_loop, ptr::without_provenance_mut};
 
-pub use clic::{ClicProbeError, probe_clic_timer};
+pub use clic::{ClicProbeError, TickProbeError, TickReport, probe_clic_timer, probe_periodic_tick};
 
 global_asm!(include_str!("boot.S"));
 

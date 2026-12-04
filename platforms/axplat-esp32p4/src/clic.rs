@@ -33,12 +33,18 @@ const INT_CLR: usize = TIMER + 0x6c;
 const TARGET0: u32 = 1;
 const TARGET0_WORK: u32 = 1 << 24;
 const RUN_UNIT0: u32 = (1 << 31) | (1 << 30); // Clock and UNIT0 enabled, no stall on CPU halt.
+const SYSTIMER_HZ: u32 = 16_000_000;
+const TICK_PERIOD: u32 = SYSTIMER_HZ / 1_000;
+const TICK_INTERVALS: usize = 1_000;
+const SAMPLE_COUNT: usize = TICK_INTERVALS + 1;
 const ALARM_DELAY: u64 = 32_000; // 2 ms at the XTAL-derived 16 MHz counter rate.
 const OBSERVE_TICKS: u32 = 160_000; // 10 ms, with the CLIC line left enabled.
 
 // Relaxed is sufficient: only CPU0 accesses this count, which publishes no other memory.
 // The ISR separately orders device acknowledgement with an I/O fence.
 static ENTRIES: AtomicU32 = AtomicU32::new(0);
+// The ISR is the sole writer, and the foreground reads samples only after disabling delivery.
+static SAMPLES: [AtomicU32; SAMPLE_COUNT] = [const { AtomicU32::new(0) }; SAMPLE_COUNT];
 
 global_asm!(
     include_str!("clic.S"),
@@ -46,6 +52,8 @@ global_asm!(
     int_clr = const INT_CLR,
     target0 = const TARGET0,
     entries = sym ENTRIES,
+    samples = sym SAMPLES,
+    sample_count = const SAMPLE_COUNT,
 );
 
 unsafe extern "C" {
@@ -65,6 +73,48 @@ pub enum ClicProbeError {
     SecondDelivery,
 }
 
+/// Failure stages of the periodic tick probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickProbeError {
+    /// This silicon revision does not use the supported CLIC layout.
+    UnsupportedRevision,
+    /// The periodic probe did not collect exactly the requested number of samples.
+    TickCount { observed: u32 },
+    /// The cycle counter did not advance during calibration.
+    CycleClock,
+}
+
+/// Measured arrival intervals from the CPU cycle counter, calibrated against SYSTIMER UNIT0.
+#[derive(Debug)]
+pub struct TickReport {
+    /// Number of consecutive measured intervals.
+    pub intervals: usize,
+    /// Calibrated CPU cycle frequency in Hz.
+    pub cpu_hz: u64,
+    /// SYSTIMER counter ticks from enabling the alarm to the last sample being observed.
+    pub elapsed_timer_ticks: u32,
+    /// Shortest arrival interval, in nanoseconds.
+    pub min_ns: u64,
+    /// Mean arrival interval, in nanoseconds.
+    pub mean_ns: u64,
+    /// Longest arrival interval, in nanoseconds.
+    pub max_ns: u64,
+}
+
+impl TickReport {
+    /// Accept 1,000 consecutive 1 ms intervals: ±5% individually, ±1% on the mean,
+    /// and an independent SYSTIMER observation window within two ticks of the expected end.
+    pub fn is_stable(&self) -> bool {
+        self.intervals == TICK_INTERVALS
+            && self.min_ns >= 950_000
+            && self.max_ns <= 1_050_000
+            && (990_000..=1_010_000).contains(&self.mean_ns)
+            && ((TICK_INTERVALS as u32 - 1) * TICK_PERIOD
+                ..=(TICK_INTERVALS as u32 + 3) * TICK_PERIOD)
+                .contains(&self.elapsed_timer_ticks)
+    }
+}
+
 /// Verify on HP CPU0 that a pending alarm is masked at its own level, then
 /// delivered exactly once per arm when unmasked. Leaves interrupts disabled.
 ///
@@ -73,12 +123,135 @@ pub enum ClicProbeError {
 /// interrupts disabled. This replaces `mtvec`, resets the Interrupt Matrix,
 /// and takes exclusive ownership of the SYSTIMER and CPU0 CLIC.
 pub unsafe fn probe_clic_timer() -> Result<(), ClicProbeError> {
+    // SAFETY: The caller guarantees exclusive CPU0 startup ownership.
+    if !unsafe { init_timer_irq() } {
+        return Err(ClicProbeError::UnsupportedRevision);
+    }
+    write_reg(ALARM_CONF, 0); // UNIT0, one-shot.
+    arm_alarm();
+    // SAFETY: Only the installed alarm line is enabled. It must remain masked by mintthresh.
+    unsafe { asm!("fence iorw, iorw", "csrsi mstatus, 8", options(nostack)) };
+    observe();
+    let result = if !alarm_pending() || ENTRIES.load(Relaxed) != 0 {
+        Err(ClicProbeError::MaskedAlarm)
+    } else {
+        // SAFETY: The installed entry can now service the pending alarm. MIE stays on during the
+        // observation windows so a stale level would retrigger, rather than being hidden by a mask.
+        unsafe {
+            asm!("csrw 0x347, {level}", level = in(reg) UNMASKED_THRESHOLD, options(nostack))
+        };
+        observe();
+        if !delivered_once(1) {
+            Err(ClicProbeError::FirstDelivery)
+        } else {
+            arm_alarm();
+            observe();
+            if delivered_once(2) {
+                Ok(())
+            } else {
+                Err(ClicProbeError::SecondDelivery)
+            }
+        }
+    };
+    // SAFETY: This probe owns the interrupt route and timer.
+    unsafe { stop_timer_irq() };
+    result
+}
+
+/// Measure 1,000 consecutive periodic 1 kHz SYSTIMER interrupts on HP CPU0.
+///
+/// # Safety
+/// Same exclusive standalone startup requirements as [`probe_clic_timer`].
+/// Call only once, instead of the one-shot probe. Leaves interrupts disabled.
+pub unsafe fn probe_periodic_tick() -> Result<TickReport, TickProbeError> {
+    // SAFETY: The caller guarantees exclusive CPU0 startup ownership.
+    if !unsafe { init_timer_irq() } {
+        return Err(TickProbeError::UnsupportedRevision);
+    }
+    // SAFETY: This standalone probe owns the CPU performance counter; enable mcycle.
+    unsafe { asm!("csrci mcountinhibit, 1", options(nostack)) };
+    let calibration_start = counter() as u32;
+    let cycle_start = cycle();
+    let calibration_elapsed = loop {
+        let elapsed = (counter() as u32).wrapping_sub(calibration_start);
+        if elapsed >= SYSTIMER_HZ / 10 {
+            break elapsed;
+        }
+    };
+    let calibration_cycles = cycle().wrapping_sub(cycle_start);
+    let cpu_hz =
+        u64::from(calibration_cycles) * u64::from(SYSTIMER_HZ) / u64::from(calibration_elapsed);
+    if cpu_hz == 0 {
+        // SAFETY: This probe owns the interrupt route and timer.
+        unsafe { stop_timer_irq() };
+        return Err(TickProbeError::CycleClock);
+    }
+
+    // TARGET0_PERIOD_MODE=1, TIMER_UNIT_SEL=0. The hardware reloads the comparator;
+    // ISR work is independent of the alarm period and cannot accumulate rearm drift.
+    write_reg(ALARM_CONF, (1 << 30) | TICK_PERIOD);
+    write_reg(ALARM_LOAD, 1);
+    let start = counter() as u32;
+    write_reg(TIMER_CONF, RUN_UNIT0 | TARGET0_WORK);
+    // SAFETY: Only the installed level-triggered timer route is enabled.
+    unsafe {
+        asm!(
+            "csrw 0x347, {level}", "fence iorw, iorw", "csrsi mstatus, 8",
+            level = in(reg) UNMASKED_THRESHOLD, options(nostack),
+        )
+    };
+    let elapsed_timer_ticks = loop {
+        let elapsed = (counter() as u32).wrapping_sub(start);
+        if ENTRIES.load(Relaxed) as usize >= SAMPLE_COUNT || elapsed >= 2 * SYSTIMER_HZ {
+            break elapsed;
+        }
+    };
+    // SAFETY: Stop delivery before examining samples written by the ISR.
+    unsafe { stop_timer_irq() };
+    let observed = ENTRIES.load(Relaxed);
+    if observed as usize != SAMPLE_COUNT {
+        return Err(TickProbeError::TickCount { observed });
+    }
+
+    let mut previous = SAMPLES[0].load(Relaxed);
+    let mut min = u32::MAX;
+    let mut max = 0;
+    let mut sum = 0_u64;
+    for sample in &SAMPLES[1..] {
+        let current = sample.load(Relaxed);
+        let delta = current.wrapping_sub(previous);
+        previous = current;
+        min = min.min(delta);
+        max = max.max(delta);
+        sum += u64::from(delta);
+    }
+    let to_ns = |cycles: u64| cycles * 1_000_000_000 / cpu_hz;
+    Ok(TickReport {
+        intervals: TICK_INTERVALS,
+        cpu_hz,
+        elapsed_timer_ticks,
+        min_ns: to_ns(u64::from(min)),
+        mean_ns: to_ns(sum / TICK_INTERVALS as u64),
+        max_ns: to_ns(u64::from(max)),
+    })
+}
+
+fn cycle() -> u32 {
+    let cycles;
+    // SAFETY: Reading mcycle in M-mode has no side effects.
+    unsafe { asm!("csrr {cycles}, mcycle", cycles = out(reg) cycles, options(nostack)) };
+    cycles
+}
+
+/// Configure the single timer route with MIE off and its level masked.
+/// Caller must own CPU0 and the SYSTIMER during early boot.
+unsafe fn init_timer_irq() -> bool {
     // ESP-IDF efuse_ll_get_chip_wafer_version_major: RD_MAC_SYS_2 is read-only
     // and has the same layout in hw_ver1 and hw_ver3. Never program eFuses.
     let revision = read_reg(0x5012_d04c);
     let major = ((revision >> 21) & 4) | ((revision >> 4) & 3);
     if major != 3 {
-        return Err(ClicProbeError::UnsupportedRevision);
+        return false;
     }
     // SAFETY: Exclusive CPU0 trap setup. The entry is 64-byte aligned and preserves interrupted
     // state on the only returning path. v3.x exposes the standard mintthresh CSR.
@@ -109,38 +282,15 @@ pub unsafe fn probe_clic_timer() -> Result<(), ClicProbeError> {
     pulse_reset(HP_CLKRST + 0xc4, 1 << 5);
 
     write_reg(TIMER_CONF, RUN_UNIT0);
-    write_reg(ALARM_CONF, 0); // UNIT0, one-shot.
     write_reg(INT_CLR, TARGET0);
     write_reg(INT_ENA, TARGET0);
     write_reg(TIMER_ROUTE, TIMER_IRQ as u32);
     configure_line(TIMER_IRQ, LEVEL, true);
+    true
+}
 
-    arm_alarm();
-    // SAFETY: Only the installed alarm line is enabled. It must remain masked by mintthresh.
-    unsafe { asm!("fence iorw, iorw", "csrsi mstatus, 8", options(nostack)) };
-    observe();
-    let result = if !alarm_pending() || ENTRIES.load(Relaxed) != 0 {
-        Err(ClicProbeError::MaskedAlarm)
-    } else {
-        // SAFETY: The installed entry can now service the pending alarm. MIE stays on during the
-        // observation windows so a stale level would retrigger, rather than being hidden by a mask.
-        unsafe {
-            asm!("csrw 0x347, {level}", level = in(reg) UNMASKED_THRESHOLD, options(nostack))
-        };
-        observe();
-        if !delivered_once(1) {
-            Err(ClicProbeError::FirstDelivery)
-        } else {
-            arm_alarm();
-            observe();
-            if delivered_once(2) {
-                Ok(())
-            } else {
-                Err(ClicProbeError::SecondDelivery)
-            }
-        }
-    };
-
+/// Disable delivery and release the selected timer route. Caller must own the route.
+unsafe fn stop_timer_irq() {
     // SAFETY: Stop delivery before removing the only route.
     unsafe { asm!("csrci mstatus, 8", options(nostack)) };
     configure_line(TIMER_IRQ, LEVEL, false);
@@ -148,7 +298,6 @@ pub unsafe fn probe_clic_timer() -> Result<(), ClicProbeError> {
     write_reg(TIMER_CONF, RUN_UNIT0);
     write_reg(INT_CLR, TARGET0);
     write_reg(TIMER_ROUTE, 0);
-    result
 }
 
 fn configure_line(irq: usize, level: u32, enabled: bool) {

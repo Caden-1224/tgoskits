@@ -1,6 +1,6 @@
 # ESP32-P4 裸机探针
 
-`p4-hello` 在 HP CPU0 上验证片内 L2MEM 装载、`.bss` 清零和轮询 UART0，通过后输出 `P4_HELLO_OK`。`p4-clic` 在此基础上验证单个 SYSTIMER 中断。两者均不链接 ArceOS，不启用 CPU1、PSRAM，也不使用堆。板上的 UART0 波特率沿用 ROM／二级 bootloader 的 115200 8N1。
+`p4-hello` 在 HP CPU0 上验证片内 L2MEM 装载、`.bss` 清零和轮询 UART0，通过后输出 `P4_HELLO_OK`。`p4-clic` 验证单个 SYSTIMER 中断，`p4-tick` 验证 1 kHz 周期中断和到达间隔。三者均不链接 ArceOS，不启用 CPU1、PSRAM，也不使用堆。板上的 UART0 波特率沿用 ROM／二级 bootloader 的 115200 8N1。
 
 ## 构建、烧录、监控
 
@@ -36,14 +36,32 @@ scripts/p4/hello.sh check COM5
 
 - **CLIC 与 PLIC 不同**：P4 的 `mtvec.MODE` 固定为 3；`SHV=0` 让所有非向量中断和异常进入 64 字节对齐的 `mtvec.BASE`。`mie/mip` 不用于 CLIC。`mcause` 的 `CODE[5:0]` 为中断 ID，之前的特权级/中断等级信息由 CLIC 保存并经 `mret` 恢复。CLIC 无 PLIC claim/complete 事务。
 - **单源**：启动时关闭 CPU0 全局中断以及 CLIC 的 CLINT 本地线（3、7）和外部线（16–47），复位 Interrupt Matrix 和 SYSTIMER，仅将 CPU0 `SYSTIMER_TARGET0`（`0x500d60d4`）映射到 CLIC ID 16，配置高电平、M-mode、非向量。v3.x 的 `mcliccfg.MNLBITS=3`，等级为 `0x3f`（Level 1）；`mintthresh=0x3f` 时屏蔽该等级，降为 `0x1f` 时放行。
-- **进入/返回/清除**：UNIT0 使用 40 MHz XTAL ÷ 2.5（16 MHz）；两次分别设置 2 ms 后的 one-shot alarm。第一次先以同等级阈值观察 10 ms，确认 SYSTIMER 和 CLIC 已挂起而 ISR 次数仍为零；降阈值后再观察 10 ms，确认返回到主程序、次数恰为 1、两处 pending 均清零。第二次重新布防、观察并确认次数恰为 2。观察期间 MIE 和 CLIC line 保持使能，不通过屏蔽掩盖重复进入。ISR 只保存它使用的临时寄存器、写 SYSTIMER W1C 清除设备电平、递增计数并 `mret`；串口输出在主程序执行。最后关闭中断和映射。其他 trap 不返回。此入口只用于裸机探针，不作为 ArceOS 通用 trap frame；不证明 1 kHz tick 或调度。
+- **进入/返回/清除**：UNIT0 使用 40 MHz XTAL ÷ 2.5（16 MHz）；两次分别设置 2 ms 后的 one-shot alarm。第一次先以同等级阈值观察 10 ms，确认 SYSTIMER 和 CLIC 已挂起而 ISR 次数仍为零；降阈值后再观察 10 ms，确认返回到主程序、次数恰为 1、两处 pending 均清零。第二次重新布防、观察并确认次数恰为 2。观察期间 MIE 和 CLIC line 保持使能，不通过屏蔽掩盖重复进入。ISR 只保存它使用的临时寄存器、读取 `mcycle`、写 SYSTIMER W1C 清除设备电平、记录采样和递增计数并 `mret`；串口输出在主程序执行。最后关闭中断和映射。其他 trap 不返回。此入口只用于裸机探针，不作为 ArceOS 通用 trap frame；单次中断不证明 1 kHz tick 或调度。
 
 寄存器与修订差异依据：[ESP32-P4 TRM](https://www.espressif.com/sites/default/files/documentation/esp32-p4_technical_reference_manual_en.pdf) §2.9.2（pp. 132–137，CLIC）、§14.4.2（p. 1227，Matrix 映射）、§17（SYSTIMER）；ESP-IDF [`clic_reg.h`](https://github.com/espressif/esp-idf/blob/c5e7775/components/soc/esp32p4/include/soc/clic_reg.h)、[`interrupt_reg.h`](https://github.com/espressif/esp-idf/blob/c5e7775/components/soc/esp32p4/include/soc/interrupt_reg.h)、[`efuse_ll.h`](https://github.com/espressif/esp-idf/blob/c5e7775/components/hal/esp32p4/include/hal/efuse_ll.h)（只读芯片版本）、[`vectors_clic.S`](https://github.com/espressif/esp-idf/blob/c5e7775/components/riscv/vectors_clic.S)、[`systimer_ll.h`](https://github.com/espressif/esp-idf/blob/c5e7775/components/esp_hal_systimer/esp32p4/include/hal/systimer_ll.h)、[`systimer.c`](https://github.com/espressif/esp-idf/blob/c5e7775/components/esp_hw_support/port/esp32p4/systimer.c) 和 hw_ver3 的 [`hp_sys_clkrst_reg.h`](https://github.com/espressif/esp-idf/blob/c5e7775/components/soc/esp32p4/register/hw_ver3/soc/hp_sys_clkrst_reg.h)（时钟与复位）、[`interrupt_core0_reg.h`](https://github.com/espressif/esp-idf/blob/c5e7775/components/soc/esp32p4/register/hw_ver3/soc/interrupt_core0_reg.h)。
+
+## SYSTIMER 1 kHz tick 探针（仅 v3.x）
+
+```bash
+export P4_PROBE=tick
+scripts/p4/hello.sh build
+scripts/p4/hello.sh flash COM5
+scripts/p4/hello.sh check COM5
+```
+
+沿用单源 CLIC 初始化和退出路径。选择 **SYSTIMER UNIT0 / TARGET0**，40 MHz XTAL 经固定 2.5 分频为 16 MHz，设置 `TARGET0_PERIOD_MODE=1`、`TARGET0_PERIOD=16000` 并写 `COMP0_LOAD`；由硬件周期比较器自动产生中断，不使用 CLINT，也不在 ISR 中重设 deadline。依据 TRM §17（`SYSTIMER_TARGET0_CONF_REG`、`SYSTIMER_COMP0_LOAD_REG`）以及上面的 ESP-IDF `systimer_ll.h`、`systimer.c`。
+
+测量流程与判据：
+
+- 不假定 CPU 主频。开始前用 SYSTIMER UNIT0 的 100 ms 窗口校准 `mcycle`（TRM §2.5，寄存器 2.37/2.42），假定本次短测量期间 CPU 与 XTAL 频率保持稳定。ISR 保存 `t0..t3`，早期读取低 32 位 `mcycle`，清外设 pending，将时间戳写入预分配的 1001 个 `u32` 槽位并计数；无轮询、调度、动态分配或串口操作。汇编有数组边界检查，超过容量只继续计数。
+- 主程序观察 SYSTIMER 和计数，2 s 内必须收集恰好 1001 个时间戳，关闭中断后以相邻时间戳的模 2³² 差值计算 1000 个间隔；输出校准主频、SYSTIMER 观测窗口、最小/平均/最大周期及峰峰抖动（max−min，单位 ns）。
+- `P4_TICK_OK` 仅在所有 1000 个间隔均落在 950–1050 µs、平均值落在 990–1010 µs、SYSTIMER 观测窗口落在 999–1003 ms 时输出（起始 comparator 相位及主程序观测允许少量误差）。故漏掉一个 tick、重复中断、2 kHz 或明显异常抖动均不能通过。`check` 要求启动及成功标记各一次且无失败或重启；超时退出非零。
+- 此处测量的是**空载裸机 ISR 到达间隔**，CPU 周期相对板上同一 XTAL 基准，不是外部示波器绝对频率、ISR 执行耗时、负载下抖动或 ArceOS 抢占延迟。探针运行结束即关闭周期中断，不证明长期稳定性或任务调度。
 
 ## 地址和启动契约
 
 - v3.x 使用 `0x4ff80000..0x4ffa96b0`，避开 L2 cache 的最大分区和 ROM 保留缓冲区；旧版使用 `0x4ff00000..0x4ff296b0`。`.text`、`.rodata`、`.data`、`.bss`、16 KiB `.stack` 和剩余的 `.heap` 见 `p4-hello.map`。
 - TCM `0x30100000..0x30102000`、HP MMIO `0x50000000..0x50100000`、LP MMIO `0x50110000..0x50130000` 不放置可加载段。UART0、TIMG0 和 LP_WDT 的寄存器只在平台层访问。
-- 直启加载器通过片内 RAM 的非缓存别名复制 `.text/.rodata/.data`，同步后跳到 `_start`。ESP-IDF 从 `.flash.appdesc` 和 `.flash.entry` 建立两个 Flash 映射，并用 `_idf_start` 跳到同一个 RAM 入口。`_start` 保持中断关闭，设置启动栈，清 `.bss`；`p4-hello` 检查数据段及看门狗状态后才输出标记。`p4-clic` 检查看门狗和中断语义，不单独检查 `.data`。
+- 直启加载器通过片内 RAM 的非缓存别名复制 `.text/.rodata/.data`，同步后跳到 `_start`。ESP-IDF 从 `.flash.appdesc` 和 `.flash.entry` 建立两个 Flash 映射，并用 `_idf_start` 跳到同一个 RAM 入口。`_start` 保持中断关闭，设置启动栈，清 `.bss`；`p4-hello` 检查数据段及看门狗状态后才输出标记。`p4-clic` 和 `p4-tick` 检查看门狗和中断语义，不单独检查 `.data`。`.rodata` 末尾按 4 字节对齐，即使 `.data` 为空也满足直启加载器整字复制的约束。
 
 依据：[ESP32-P4 TRM](https://www.espressif.com/sites/default/files/documentation/esp32-p4_technical_reference_manual_en.pdf) §9.3.1（L2MEM 别名）、§13.2（启动格式）、§19.2.2.4（Flash 启动保护）和 UART 寄存器章节；[ESP-IDF 的 SRAM/TCM 布局](https://github.com/espressif/esp-idf/blob/master/components/esp_system/ld/esp32p4/memory.ld.in)及[二级 bootloader 链接布局](https://github.com/espressif/esp-idf/blob/master/components/bootloader/subproject/main/ld/esp32p4/bootloader.memory.ld.in)。

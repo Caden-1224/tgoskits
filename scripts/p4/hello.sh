@@ -14,14 +14,15 @@ fail() { echo "$*" >&2; exit 1; }
 
 case $probe in
     hello) expected=P4_HELLO_OK ;;
-    clic) expected='P4_CLIC_OK masked=1 returned=2 repeats=0' ;;
-    *) fail 'P4_PROBE must be hello or clic' ;;
+    clic) expected='P4_CLIC_OK masked=1 returned=2 repeats=0'; start=P4_CLIC_START ;;
+    tick) expected=P4_TICK_OK; start=P4_TICK_START ;;
+    *) fail 'P4_PROBE must be hello, clic or tick' ;;
 esac
 example="p4-$probe"
 
 build() {
     local profile=$1
-    [[ $probe != clic || $profile == v3 ]] || fail 'The CLIC probe requires ESP32-P4 revision v3.x'
+    [[ $probe == hello || $profile == v3 ]] || fail 'The CLIC and tick probes require ESP32-P4 revision v3.x'
     local target_dir="$PWD/target/p4/$profile"
     mkdir -p "$target_dir"
     map="$target_dir/$example.map"
@@ -123,8 +124,8 @@ case $mode in
         tr -d '\r' <"$log"
         [[ $status == 124 ]] || fail "Monitor exited before the observation window (status $status)"
         output=$(tr -d '\r' <"$log")
-        if [[ $probe == clic ]]; then
-            [[ $(grep -Fxc 'P4_CLIC_START' <<< "$output") == 1 ]] || fail 'Missing or repeated CLIC start marker'
+        if [[ -n ${start:-} ]]; then
+            [[ $(grep -Fxc "$start" <<< "$output") == 1 ]] || fail 'Missing or repeated probe start marker'
         fi
         [[ $(grep -Fxc "$expected" <<< "$output") == 1 ]] &&
             [[ $(grep -c '^rst:' <<< "$output") == 1 ]] &&

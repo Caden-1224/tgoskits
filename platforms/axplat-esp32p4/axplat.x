@@ -42,6 +42,8 @@ SECTIONS {
     } > L2MEM :text
     .rodata : ALIGN(4) {
         *(.rodata .rodata.* .srodata .srodata.*)
+        /* The direct loader copies whole words, even when .data is empty. */
+        . = ALIGN(4);
     } > L2MEM :text
     .data : ALIGN(4) {
         *(.data .data.* .sdata .sdata.*)

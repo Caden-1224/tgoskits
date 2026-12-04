@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the standalone HP CPU0 hello image; only `flash` writes to the board.
+# Build a standalone HP CPU0 probe; only `flash` writes to the board.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -8,18 +8,27 @@ espflash=${ESPFLASH:-espflash}
 triplet=riscv32imafc-unknown-none-elf
 mode=${1:-}
 port=${2:-}
+probe=${P4_PROBE:-hello}
 
 fail() { echo "$*" >&2; exit 1; }
 
+case $probe in
+    hello) expected=P4_HELLO_OK ;;
+    clic) expected=P4_CLIC_OK ;;
+    *) fail 'P4_PROBE must be hello or clic' ;;
+esac
+example="p4-$probe"
+
 build() {
     local profile=$1
+    [[ $probe != clic || $profile == v3 ]] || fail 'The CLIC probe requires ESP32-P4 revision v3.x'
     local target_dir="$PWD/target/p4/$profile"
     mkdir -p "$target_dir"
-    map="$target_dir/p4-hello.map"
+    map="$target_dir/$example.map"
     P4_HELLO_PROFILE="$profile" P4_HELLO_MAP="$map" cargo build --release --locked \
-        -p axplat-esp32p4 --example p4-hello --target-dir "$target_dir" \
+        -p axplat-esp32p4 --example "$example" --target-dir "$target_dir" \
         --target "scripts/targets/bare/$triplet.json" -Zjson-target-spec -Zbuild-std=core
-    elf="$target_dir/$triplet/release/examples/p4-hello"
+    elf="$target_dir/$triplet/release/examples/$example"
     printf 'ELF: %s (%s bytes)\nMap: %s\n' "$elf" "$(wc -c < "$elf")" "$map"
 }
 
@@ -97,7 +106,7 @@ case $mode in
         ;;
     monitor)
         [[ -n $port ]] || fail 'Usage: hello.sh monitor PORT'
-        printf 'Port: %s (115200 8N1); expected: P4_HELLO_OK\n' "$port"
+        printf 'Port: %s (115200 8N1); expected: %s\n' "$port" "$expected"
         exec "$espflash" monitor --chip esp32p4 --port "$port" --monitor-baud 115200 \
             --non-interactive --no-addresses --skip-update-check
         ;;

@@ -325,6 +325,8 @@ SMP4、ITS、NVMe 测试停滞时，先采样各核调用栈和实际中断标�
 
 ESP32-P4 裸机启动从[板级构建、烧录与启动契约](../../../../platforms/axplat-esp32p4/README.md)开始。`P4_HELLO_OK` 只验证 HP CPU0 裸机探针，不能代替 ArceOS 或定时中断验证。回退后再复测默认直启时，必须同时检查无 ESP-IDF 二级 bootloader 日志；单独匹配成功标记无法区分两条启动链。
 
+P4 HP 核仅支持 CLIC 模式（`mtvec.MODE=3`），不可套用 QEMU RV32 的 CLINT/PLIC 分派。`P4_PROBE=clic scripts/p4/hello.sh ...` 在 v3.x 验证 SYSTIMER TARGET0 → CPU0 Matrix → CLIC ID 16 的非向量电平中断；`P4_CLIC_OK masked=1 returned=2 repeats=0` 要求同等级阈值下已挂起却未进入，降阈值后两次单次 alarm 均恰好返回一次且 pending 清零。旧 revision 的 cfg/阈值寄存器布局不同；不要用普通 `mie` 或 PLIC claim/complete 清除 CLIC。该裸机入口只保存其使用的寄存器，不能直接用于调用 Rust 调度器的通用入口或证明 1 kHz tick。
+
 ## RK3576 ROCK 4D 板卡
 
 维护中的 ROCK 4D 使用仓库设备树和能通过板卡运行器加载 StarryOS 映像及设备树的 U-Boot 固件。固件必须实现设备树声明的 PSCI 1.0 `smc`，否则即使映像和处理器拓扑正确也无法释放次处理器。

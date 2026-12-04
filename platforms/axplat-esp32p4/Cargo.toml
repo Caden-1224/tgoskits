@@ -3,13 +3,18 @@ name = "axplat-esp32p4"
 version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
-description = "Bare-metal HP CPU0 boot and UART console for ESP32-P4"
+description = "Bare-metal HP CPU0 boot, UART and CLIC timer probes for ESP32-P4"
 license.workspace = true
 repository.workspace = true
 publish = false
 
 [[example]]
 name = "p4-hello"
+test = false
+bench = false
+
+[[example]]
+name = "p4-clic"
 test = false
 bench = false
 

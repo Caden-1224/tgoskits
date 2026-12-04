@@ -2,7 +2,11 @@
 #![no_std]
 #![cfg(target_arch = "riscv32")]
 
+mod clic;
+
 use core::{arch::global_asm, hint::spin_loop, ptr::without_provenance_mut};
+
+pub use clic::probe_clic_timer;
 
 global_asm!(include_str!("boot.S"));
 

@@ -32,9 +32,10 @@ const INT_RAW: usize = TIMER + 0x68;
 const INT_CLR: usize = TIMER + 0x6c;
 const TARGET0: u32 = 1;
 const TARGET0_WORK: u32 = 1 << 24;
+const TARGET0_PERIOD_MODE: u32 = 1 << 30;
 const RUN_UNIT0: u32 = (1 << 31) | (1 << 30); // Clock and UNIT0 enabled, no stall on CPU halt.
 const SYSTIMER_HZ: u32 = 16_000_000;
-const TICK_PERIOD: u32 = SYSTIMER_HZ / 1_000;
+const TICK_PERIOD_TICKS: u32 = SYSTIMER_HZ / 1_000;
 const TICK_INTERVALS: usize = 1_000;
 const SAMPLE_COUNT: usize = TICK_INTERVALS + 1;
 const ALARM_DELAY: u64 = 32_000; // 2 ms at the XTAL-derived 16 MHz counter rate.
@@ -109,8 +110,8 @@ impl TickReport {
             && self.min_ns >= 950_000
             && self.max_ns <= 1_050_000
             && (990_000..=1_010_000).contains(&self.mean_ns)
-            && ((TICK_INTERVALS as u32 - 1) * TICK_PERIOD
-                ..=(TICK_INTERVALS as u32 + 3) * TICK_PERIOD)
+            && ((TICK_INTERVALS as u32 - 1) * TICK_PERIOD_TICKS
+                ..=(TICK_INTERVALS as u32 + 3) * TICK_PERIOD_TICKS)
                 .contains(&self.elapsed_timer_ticks)
     }
 }
@@ -129,6 +130,7 @@ pub unsafe fn probe_clic_timer() -> Result<(), ClicProbeError> {
     }
     write_reg(ALARM_CONF, 0); // UNIT0, one-shot.
     arm_alarm();
+    write_reg(INT_ENA, TARGET0);
     // SAFETY: Only the installed alarm line is enabled. It must remain masked by mintthresh.
     unsafe { asm!("fence iorw, iorw", "csrsi mstatus, 8", options(nostack)) };
     observe();
@@ -162,7 +164,8 @@ pub unsafe fn probe_clic_timer() -> Result<(), ClicProbeError> {
 ///
 /// # Safety
 /// Same exclusive standalone startup requirements as [`probe_clic_timer`].
-/// Call only once, instead of the one-shot probe. Leaves interrupts disabled.
+/// Call only once, instead of the one-shot probe, with exclusive use of the CPU cycle
+/// counter. Clears `mcountinhibit.CY` without restoring it. Leaves interrupts disabled.
 pub unsafe fn probe_periodic_tick() -> Result<TickReport, TickProbeError> {
     // SAFETY: The caller guarantees exclusive CPU0 startup ownership.
     if !unsafe { init_timer_irq() } {
@@ -187,12 +190,14 @@ pub unsafe fn probe_periodic_tick() -> Result<TickReport, TickProbeError> {
         return Err(TickProbeError::CycleClock);
     }
 
-    // TARGET0_PERIOD_MODE=1, TIMER_UNIT_SEL=0. The hardware reloads the comparator;
-    // ISR work is independent of the alarm period and cannot accumulate rearm drift.
-    write_reg(ALARM_CONF, (1 << 30) | TICK_PERIOD);
+    // TRM §17.7.3: select UNIT0, load the period with PERIOD_MODE clear, then set it.
+    // The hardware reloads the comparator without any rearm work in the ISR.
+    write_reg(ALARM_CONF, TICK_PERIOD_TICKS);
     write_reg(ALARM_LOAD, 1);
+    write_reg(ALARM_CONF, TARGET0_PERIOD_MODE | TICK_PERIOD_TICKS);
     let start = counter() as u32;
     write_reg(TIMER_CONF, RUN_UNIT0 | TARGET0_WORK);
+    write_reg(INT_ENA, TARGET0);
     // SAFETY: Only the installed level-triggered timer route is enabled.
     unsafe {
         asm!(
@@ -244,7 +249,10 @@ fn cycle() -> u32 {
 }
 
 /// Configure the single timer route with MIE off and its level masked.
-/// Caller must own CPU0 and the SYSTIMER during early boot.
+///
+/// # Safety
+/// Call on HP CPU0 in ESP32-P4 M-mode startup with MIE off, CPU1 parked, and exclusive
+/// ownership of the CLIC, Interrupt Matrix and SYSTIMER.
 unsafe fn init_timer_irq() -> bool {
     // ESP-IDF efuse_ll_get_chip_wafer_version_major: RD_MAC_SYS_2 is read-only
     // and has the same layout in hw_ver1 and hw_ver3. Never program eFuses.
@@ -282,14 +290,18 @@ unsafe fn init_timer_irq() -> bool {
     pulse_reset(HP_CLKRST + 0xc4, 1 << 5);
 
     write_reg(TIMER_CONF, RUN_UNIT0);
+    write_reg(INT_ENA, 0);
     write_reg(INT_CLR, TARGET0);
-    write_reg(INT_ENA, TARGET0);
     write_reg(TIMER_ROUTE, TIMER_IRQ as u32);
     configure_line(TIMER_IRQ, LEVEL, true);
     true
 }
 
-/// Disable delivery and release the selected timer route. Caller must own the route.
+/// Disable delivery and release the selected timer route.
+///
+/// # Safety
+/// Call on HP CPU0 in M-mode, outside the ISR, while still owning the route installed by
+/// `init_timer_irq`. Clears MIE before touching the controller or timer.
 unsafe fn stop_timer_irq() {
     // SAFETY: Stop delivery before removing the only route.
     unsafe { asm!("csrci mstatus, 8", options(nostack)) };

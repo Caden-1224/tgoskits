@@ -13,7 +13,7 @@ probe=${P4_PROBE:-hello}
 fail() { echo "$*" >&2; exit 1; }
 
 case $probe in
-    hello) expected=P4_HELLO_OK ;;
+    hello) expected=P4_HELLO_OK; start='' ;;
     clic) expected='P4_CLIC_OK masked=1 returned=2 repeats=0'; start=P4_CLIC_START ;;
     tick) expected=P4_TICK_OK; start=P4_TICK_START ;;
     *) fail 'P4_PROBE must be hello, clic or tick' ;;

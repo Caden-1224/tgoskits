@@ -49,7 +49,7 @@ scripts/p4/hello.sh flash COM5
 scripts/p4/hello.sh check COM5
 ```
 
-沿用单源 CLIC 初始化和退出路径。选择 **SYSTIMER UNIT0 / TARGET0**，40 MHz XTAL 经固定 2.5 分频为 16 MHz，设置 `TARGET0_PERIOD_MODE=1`、`TARGET0_PERIOD=16000` 并写 `COMP0_LOAD`；由硬件周期比较器自动产生中断，不使用 CLINT，也不在 ISR 中重设 deadline。依据 TRM §17（`SYSTIMER_TARGET0_CONF_REG`、`SYSTIMER_COMP0_LOAD_REG`）以及上面的 ESP-IDF `systimer_ll.h`、`systimer.c`。
+沿用单源 CLIC 初始化和退出路径。选择 **SYSTIMER UNIT0 / TARGET0**，40 MHz XTAL 经固定 2.5 分频为 16 MHz。按 TRM §17.7.3，先写入 `TARGET0_PERIOD=16000`（`PERIOD_MODE` 保持为 0）并用 `COMP0_LOAD` 装载，再置 `PERIOD_MODE`、启动比较器、打开设备中断。由硬件自动产生周期中断，不使用 CLINT，也不在 ISR 中重设 deadline。寄存器定义见 TRM §17 与上面的 ESP-IDF `systimer_ll.h`、`systimer.c`。
 
 测量流程与判据：
 

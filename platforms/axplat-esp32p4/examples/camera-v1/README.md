@@ -25,12 +25,13 @@ ESPFLASH='/mnt/c/Users/<用户名>/.local/bin/espflash.exe'
 # 确认备份读取成功、大小为 16 MiB，且板卡为 v3.1+、16 MB Flash、未启用安全启动或闪存加密，再继续。
 "$ESPFLASH" write-bin --chip esp32p4 --port COM5 --baud 460800 --non-interactive \
     --skip-update-check 0x0 "$(wslpath -w "$PWD/build/merged-binary.bin")"
+capture=$(mktemp -d camera-capture.XXXXXX)
 "$ESPFLASH" monitor --chip esp32p4 --port COM5 --monitor-baud 115200 --non-interactive \
-    --no-addresses --skip-update-check | tee serial.log
+    --no-addresses --skip-update-check | tee "$capture/serial.log"
 # 看到 P4_CAMERA_V1_OK 后按 Ctrl+C 结束监控。
-python3 extract_jpeg.py serial.log frame.jpg
+python3 extract_jpeg.py "$capture/serial.log" "$capture/frame.jpg"
 ```
 
 监控会复位板卡。如果检测不到 `PID=0x5647`，先断电检查 CSI 接口和排线。对准有纹理的、光照充足且不含个人信息的物体，再打开 `frame.jpg` 确认物体可辨认；`P4_CAMERA_V1_OK` 和长度/CRC32 只验证传输，不验证画面质量。串口中的 `exposure_q4_lines` 和 `gain_q4` 分别以 1/16 行和 1/16 倍为单位，是编码前读取的传感器寄存器快照，不是绑定到该帧的曝光元数据。
 
-恢复原启动镜像时，用同一条 `write-bin ... 0x0` 命令写入 `before-camera.bin`。如果原来运行本项目的 ArceOS 调度演示，而且 [调度镜像](../../README.md#arceos-fifo-调度仅-v3x-rom-直启)已保留，也可直接写回该镜像并检查 `P4_SCHED_OK`。
+恢复原启动镜像时，用同一条 `write-bin ... 0x0` 命令写入 `before-camera.bin`。若恢复的是本项目的 [ArceOS ROM 直启调度镜像](../../README.md#arceos-fifo-调度仅-v3x-rom-直启)，写回后从仓库根目录运行 `P4_PROBE=sched ESPFLASH="$ESPFLASH" scripts/p4/hello.sh check COM5` 验证启动及调度，不只匹配成功标记。

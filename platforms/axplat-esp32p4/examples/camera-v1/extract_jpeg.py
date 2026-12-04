@@ -16,8 +16,13 @@ def extract_jpeg(log):
         raise ValueError("expected exactly one complete capture")
     header = headers[0]
     lines = log[header.end() + 1 : ends[0].start()].splitlines()
+    prefix = b"JPEG_DATA "
     try:
-        jpeg = b"".join(base64.b64decode(line[10:], validate=True) for line in lines if line.startswith(b"JPEG_DATA "))
+        jpeg = b"".join(
+            base64.b64decode(line[len(prefix) :], validate=True)
+            for line in lines
+            if line.startswith(prefix)
+        )
     except binascii.Error as error:
         raise ValueError("invalid base64 payload") from error
     if len(jpeg) != int(header[1]) or zlib.crc32(jpeg) != int(header[2], 16):

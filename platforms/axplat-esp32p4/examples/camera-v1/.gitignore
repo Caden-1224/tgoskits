@@ -3,6 +3,5 @@
 /sdkconfig
 /sdkconfig.old
 /before-camera.bin
-/serial.log
-/frame.jpg
+/camera-capture.*/
 /__pycache__/

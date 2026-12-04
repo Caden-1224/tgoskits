@@ -13,6 +13,8 @@
 #include "esp_video_device.h"
 #include "esp_video_init.h"
 #include "esp_video_ioctl.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "mbedtls/base64.h"
 
 static const char *TAG = "camera_v1";
@@ -63,13 +65,18 @@ static void log_ov5647_exposure(int fd)
 static void send_jpeg(const uint8_t *jpeg, uint32_t size)
 {
     printf("JPEG_BEGIN bytes=%" PRIu32 " crc32=%08" PRIx32 "\n", size, esp_rom_crc32_le(0, jpeg, size));
-    for (uint32_t offset = 0; offset < size; offset += 48) {
-        size_t len = size - offset < 48 ? size - offset : 48;
-        uint8_t line[65];
+    enum { CHUNK_BYTES = 48, BURST_CHUNKS = 32 };
+    for (uint32_t offset = 0; offset < size; offset += CHUNK_BYTES) {
+        size_t len = size - offset < CHUNK_BYTES ? size - offset : CHUNK_BYTES;
+        uint8_t line[4 * (CHUNK_BYTES / 3) + 1];
         size_t encoded;
         ESP_ERROR_CHECK(mbedtls_base64_encode(line, sizeof(line), &encoded, jpeg + offset, len) == 0
                         ? ESP_OK : ESP_FAIL);
         printf("JPEG_DATA %.*s\n", (int)encoded, (const char *)line);
+        // The polling console can keep the idle task off CPU for an entire large frame.
+        if ((offset + CHUNK_BYTES) % (CHUNK_BYTES * BURST_CHUNKS) == 0) {
+            vTaskDelay(1);
+        }
     }
     puts("P4_CAMERA_V1_OK");
 }

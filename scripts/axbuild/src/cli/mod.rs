@@ -51,6 +51,8 @@ enum Commands {
         #[command(subcommand)]
         command: agent_review_bench::Command,
     },
+    /// Build a standalone Cargo example with the workspace bare target settings
+    BareExample(crate::build::BareExampleArgs),
     /// Generate a target-side AXBT map from a final ELF
     Axbt(axbt::AxbtArgs),
     /// Run std tests for the configured workspace package whitelist
@@ -114,6 +116,7 @@ where
 async fn run_root_cli(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         Commands::AgentReviewBench { command } => agent_review_bench::execute(command).await,
+        Commands::BareExample(args) => crate::build::build_bare_example(args),
         Commands::Axbt(args) => axbt::run(args),
         Commands::Test(args) => test::std::run_std_test_command(&args),
         Commands::CrossTest(args) => test::cross::run(args),

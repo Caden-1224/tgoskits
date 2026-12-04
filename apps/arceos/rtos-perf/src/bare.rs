@@ -68,7 +68,7 @@ fn report_sorted(name: &str, unit: &str, samples: &mut [u32]) {
     println!("PERF metric={name} unit={unit} n={n} min={min} mean={mean} p99={p99} max={max}");
 }
 
-fn context_switch() {
+fn measure_fifo_yield_handoff() {
     // One word for the outgoing cycle stamp, one counter to reject a no-op yield.
     let state = Arc::new((AtomicU32::new(0), AtomicUsize::new(0)));
     let peer_state = state.clone();
@@ -150,18 +150,45 @@ fn queue() {
     );
 }
 
+fn changed_blocks(a: &[u8; FRAME_PIXELS], b: &[u8; FRAME_PIXELS]) -> usize {
+    const BLOCK: usize = 5;
+    const AREA: u16 = (BLOCK * BLOCK) as u16;
+    const MEAN_DELTA_THRESHOLD: u16 = 32;
+    let mut count = 0;
+    for (a_rows, b_rows) in a
+        .as_chunks::<{ FRAME_WIDTH * BLOCK }>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<{ FRAME_WIDTH * BLOCK }>().0)
+    {
+        for x in (0..FRAME_WIDTH).step_by(BLOCK) {
+            let mut sum_a = 0;
+            let mut sum_b = 0;
+            for y in 0..BLOCK {
+                let start = y * FRAME_WIDTH + x;
+                for i in start..start + BLOCK {
+                    sum_a += u16::from(a_rows[i]);
+                    sum_b += u16::from(b_rows[i]);
+                }
+            }
+            count += usize::from(sum_a.abs_diff(sum_b) >= MEAN_DELTA_THRESHOLD * AREA);
+        }
+    }
+    count
+}
+
 fn frame_diff() {
+    assert_eq!(
+        changed_blocks(black_box(&BASELINE), black_box(&BASELINE)),
+        0
+    );
     let mut samples = [0; FRAME_SAMPLES];
     for sample in &mut samples {
         let start = cycle();
-        let sad: u32 = black_box(&BASELINE[..])
-            .iter()
-            .zip(black_box(&CHANGED[..]))
-            .map(|(&a, &b)| u32::from(a.abs_diff(b)))
-            .sum();
-        let sad = black_box(sad);
+        let changed_blocks = black_box(changed_blocks(black_box(&BASELINE), black_box(&CHANGED)));
         let elapsed = cycle().wrapping_sub(start);
-        assert_eq!(sad, 49_152);
+        // Six columns cross the threshold in each of five rows of blocks.
+        assert_eq!(changed_blocks, 30);
         *sample = elapsed;
     }
     report_sorted("frame_diff_160x120", "mcycle", &mut samples);
@@ -191,7 +218,7 @@ fn main() {
         assert!(hz > 0);
         println!("PERF_CLOCK source=systimer cpu_hz={hz}");
     }
-    context_switch();
+    measure_fifo_yield_handoff();
     deadline_wake();
     queue();
     frame_diff();

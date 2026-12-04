@@ -22,6 +22,7 @@ use crate::context::{workspace_manifest_path, workspace_metadata_root_manifest};
 mod artifacts;
 pub(crate) use artifacts::BuildFiles;
 mod bare_build;
+pub(crate) use bare_build::{BareExampleArgs, build_bare_example};
 mod config_file;
 mod config_source;
 mod future_incompat;

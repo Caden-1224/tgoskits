@@ -116,6 +116,8 @@ pub struct TickReport {
     pub mean_ns: u64,
     /// Longest arrival interval, in nanoseconds.
     pub max_ns: u64,
+    /// Counts for absolute deviations from 1 ms: <=250, <=500, <=1000, <=5000, and >5000 ns.
+    pub jitter_bins: [u16; 5],
 }
 
 impl TickReport {
@@ -238,6 +240,8 @@ pub unsafe fn probe_periodic_tick() -> Result<TickReport, TickProbeError> {
     let mut min = u32::MAX;
     let mut max = 0;
     let mut sum = 0_u64;
+    let mut jitter_bins = [0; 5];
+    let to_ns = |cycles: u64| cycles * 1_000_000_000 / cpu_hz;
     for sample in &SAMPLES[1..] {
         let current = sample.load(Relaxed);
         let delta = current.wrapping_sub(previous);
@@ -245,15 +249,19 @@ pub unsafe fn probe_periodic_tick() -> Result<TickReport, TickProbeError> {
         min = min.min(delta);
         max = max.max(delta);
         sum += u64::from(delta);
+        let deviation = to_ns(u64::from(delta)).abs_diff(1_000_000);
+        let bin = [250, 500, 1_000, 5_000].partition_point(|&limit| deviation > limit);
+        jitter_bins[bin] += 1;
     }
-    let to_ns = |cycles: u64| cycles * 1_000_000_000 / cpu_hz;
     Ok(TickReport {
         intervals: TICK_INTERVALS,
         cpu_hz,
         elapsed_timer_ticks,
         min_ns: to_ns(u64::from(min)),
-        mean_ns: to_ns(sum / TICK_INTERVALS as u64),
+        mean_ns: (u128::from(sum) * 1_000_000_000 / (u128::from(cpu_hz) * TICK_INTERVALS as u128))
+            as u64,
         max_ns: to_ns(u64::from(max)),
+        jitter_bins,
     })
 }
 

@@ -41,6 +41,16 @@ mod bare {
                     report.max_ns - report.min_ns,
                 )
                 .unwrap();
+                writeln!(
+                    Console,
+                    "P4_TICK_JITTER_ABS_NS le250={} le500={} le1000={} le5000={} gt5000={}\r",
+                    report.jitter_bins[0],
+                    report.jitter_bins[1],
+                    report.jitter_bins[2],
+                    report.jitter_bins[3],
+                    report.jitter_bins[4],
+                )
+                .unwrap();
                 if report.is_stable() {
                     write_bytes(b"P4_TICK_OK\r\n");
                 } else {

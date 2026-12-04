@@ -6,7 +6,6 @@ rustflags = [
     "-Crelocation-model=static",
     "-Clink-arg=--no-pie",
     "-Clink-arg=--no-relax",
-    "-Clink-arg=-Map=target/p4/arceos/p4-sched.map",
 ]
 
 [runtime]

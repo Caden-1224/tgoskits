@@ -30,11 +30,8 @@ build() {
     local target_dir="$PWD/target/p4/$profile"
     mkdir -p "$target_dir"
     map="$target_dir/$example.map"
-    # axbuild has no standalone Cargo example/ROM image entry. Match its bare
-    # CargoBuildTarget options while supplying the platform's linker and map.
-    P4_HELLO_PROFILE="$profile" P4_HELLO_MAP="$map" cargo build --release --locked \
-        -p axplat-esp32p4 --example "$example" --target-dir "$target_dir" \
-        --target "scripts/targets/bare/$triplet.json" -Zjson-target-spec -Zbuild-std=core,alloc
+    P4_HELLO_PROFILE="$profile" P4_HELLO_MAP="$map" cargo xtask bare-example \
+        --package axplat-esp32p4 --example "$example" --target "$triplet" --target-dir "$target_dir"
     elf="$target_dir/$triplet/release/examples/$example"
     printf 'ELF: %s (%s bytes)\nMap: %s\n' "$elf" "$(wc -c < "$elf")" "$map"
 }
@@ -46,15 +43,14 @@ flash_path() {
 
 build_direct() {
     if [[ $probe == sched || $probe == rtos-perf ]]; then
-        local target_dir="$PWD/target/p4/arceos" package=qemu-rv32-sched config=esp32p4
-        if [[ $probe == rtos-perf ]]; then
-            package=rtos-perf
-            config=esp32p4-rtos-perf
-        fi
+        local target_dir="$PWD/target/p4/arceos" package=qemu-rv32-sched
+        if [[ $probe == rtos-perf ]]; then package=rtos-perf; fi
         mkdir -p "$target_dir"
-        # Reuse axbuild's RV32 freestanding recipe, not its QEMU platform.
-        CARGO_TARGET_DIR="$target_dir" cargo xtask arceos build --preset qemu-riscv32 \
-            --package "$package" --config "os/arceos/configs/$config.toml"
+        # Reuse the board recipe and give each linked image a separate map.
+        local map_flag="-Clink-arg=-Map=target/p4/arceos/$example.map"
+        CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS="${CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS:+$CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS }$map_flag" \
+            CARGO_TARGET_DIR="$target_dir" cargo xtask arceos build --preset qemu-riscv32 \
+            --package "$package" --config os/arceos/configs/esp32p4.toml
         elf="$target_dir/$triplet_base/release/$package"
         image="$target_dir/$example.bin"
         # The XIP linker script assigns flash LMAs, including the .data copy.
@@ -140,7 +136,8 @@ case $mode in
             --non-interactive --no-addresses --skip-update-check
         ;;
     check)
-        [[ -n $port ]] || fail 'Usage: hello.sh check PORT'
+        [[ -n $port && ( -z ${3:-} || $3 == --idf ) ]] || fail 'Usage: hello.sh check PORT [--idf]'
+        [[ ${3:-} != --idf || ( $probe != sched && $probe != rtos-perf ) ]] || fail 'This probe requires ROM direct boot'
         log=$(mktemp)
         trap 'rm -f -- "$log"' EXIT
         status=0
@@ -159,6 +156,11 @@ case $mode in
             [[ $(grep -c '^rst:' <<< "$output") == 1 ]] &&
             ! grep -Eqi '^P4_.*FAILED|ARCEOS_PANIC_EMERGENCY|panicked at' <<< "$output" ||
             fail 'Probe failed, rebooted, or timed out'
+        if [[ ${3:-} == --idf ]]; then
+            grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Expected ESP-IDF second-stage bootloader'
+        elif [[ $probe == irq-latency || $probe == tick ]]; then
+            ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Expected ROM direct boot (use check PORT --idf for IDF)'
+        fi
         if [[ $probe == rtos-perf ]]; then
             grep -Fxq 'platform = esp32p4' <<< "$output" &&
                 ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Invalid P4 benchmark boot'
@@ -179,5 +181,5 @@ case $mode in
             done
         fi
         ;;
-    *) fail 'Usage: hello.sh {build [direct|idf-v3|idf-legacy]|flash PORT [--idf]|monitor PORT|check PORT}' ;;
+    *) fail 'Usage: hello.sh {build [direct|idf-v3|idf-legacy]|flash PORT [--idf]|monitor PORT|check PORT [--idf]}' ;;
 esac

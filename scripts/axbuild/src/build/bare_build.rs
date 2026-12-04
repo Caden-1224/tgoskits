@@ -1,6 +1,59 @@
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Context, ensure};
+use clap::Args;
 
 use crate::context::arch_spec_for_target;
+
+#[derive(Args)]
+pub(crate) struct BareExampleArgs {
+    #[arg(long)]
+    package: String,
+    #[arg(long)]
+    example: String,
+    #[arg(long)]
+    target: String,
+    #[arg(long)]
+    target_dir: PathBuf,
+}
+
+pub(crate) fn build_bare_example(args: BareExampleArgs) -> anyhow::Result<()> {
+    let target = bare_build_target_for(&args.target)
+        .with_context(|| format!("unsupported workspace bare target {}", args.target))?;
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo.args([
+        "build",
+        "--locked",
+        "--release",
+        "--package",
+        &args.package,
+        "--example",
+        &args.example,
+    ]);
+    cargo
+        .args(["--target", &target.target])
+        .arg("--target-dir")
+        .arg(args.target_dir);
+    if !target.rustflags.is_empty() {
+        let key = format!("target.{:?}.rustflags={:?}", args.target, target.rustflags);
+        cargo.args(["--config", &key]);
+    }
+    let status = cargo
+        .args(target.cargo_args)
+        .envs(target.env)
+        .status()
+        .context("starting Cargo for the bare example")?;
+    ensure!(
+        status.success(),
+        "Cargo failed building bare example: {status}"
+    );
+    Ok(())
+}
 
 /// Resolved target specification, compiler defaults and build environment.
 pub(crate) struct CargoBuildTarget {

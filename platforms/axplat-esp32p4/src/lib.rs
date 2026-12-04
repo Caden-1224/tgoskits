@@ -20,8 +20,6 @@ mod kernel_boot;
 mod runtime;
 #[cfg(feature = "arceos")]
 pub use kernel_boot::*;
-#[cfg(feature = "arceos")]
-pub use runtime::init_trap;
 
 /// This platform has no persistent epoch clock.
 #[cfg(feature = "arceos")]

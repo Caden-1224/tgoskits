@@ -2,7 +2,7 @@
 
 use core::{
     arch::{asm, global_asm},
-    mem::size_of,
+    mem::{offset_of, size_of},
 };
 
 use ax_plat::{
@@ -237,7 +237,7 @@ impl TimeIf for TimeIfImpl {
     fn set_oneshot_timer(deadline_ns: u64) {
         // A fractional SYSTIMER tick must not make the comparator fire before its deadline.
         let ticks = deadline_ns / 125 * 2 + (deadline_ns % 125 * 2).div_ceil(125);
-        clic::program_oneshot(ticks);
+        with_irqs_masked(|| clic::program_oneshot(ticks));
     }
 
     fn oneshot_timer_requires_irq_quiesce() -> bool {
@@ -249,7 +249,7 @@ impl TimeIf for TimeIfImpl {
     }
 
     fn cancel_oneshot_timer() {
-        clic::cancel_oneshot();
+        with_irqs_masked(clic::cancel_oneshot);
     }
 }
 
@@ -323,15 +323,20 @@ fn ram_ranges() -> &'static [RawRange] {
 }
 
 fn current_ticks() -> u64 {
+    // SYSTIMER has a shared snapshot latch even on this single CPU.
+    with_irqs_masked(clic::counter)
+}
+
+fn with_irqs_masked<T>(f: impl FnOnce() -> T) -> T {
     let status: usize;
-    // SAFETY: The only other snapshot reader is the timer handler on CPU0.
+    // SAFETY: Save and clear only this hart's MIE bit, with a compiler memory barrier.
     unsafe { asm!("csrrci {}, mstatus, 8", out(reg) status, options(nostack)) };
-    let ticks = clic::counter();
+    let result = f();
     if status & 8 != 0 {
-        // SAFETY: Restore the prior local IRQ state after both latch reads.
-        unsafe { asm!("csrsi mstatus, 8", options(nostack)) };
+        // SAFETY: Release the IRQ exclusion only if the caller owned enabled IRQs.
+        unsafe { asm!("fence iorw, iorw", "csrsi mstatus, 8", options(nostack)) };
     }
-    ticks
+    result
 }
 
 fn park() -> ! {
@@ -344,7 +349,14 @@ fn park() -> ! {
 }
 
 use ax_cpu::context::UserRegisters as TrapFrame;
-const _: () = assert!(size_of::<TrapFrame>() == 144);
+const _: () = {
+    assert!(size_of::<TrapFrame>() == 144);
+    assert!(offset_of!(TrapFrame, regs) == 0);
+    assert!(offset_of!(TrapFrame, mstatus) == 128);
+    assert!(offset_of!(TrapFrame, mepc) == 132);
+    assert!(offset_of!(TrapFrame, mcause) == 136);
+    assert!(offset_of!(TrapFrame, mtval) == 140);
+};
 
 global_asm!(include_str!("kernel_trap.S"), trap_handler = sym trap_handler);
 unsafe extern "C" {
@@ -352,7 +364,10 @@ unsafe extern "C" {
 }
 
 /// Install the boot CPU's CLIC non-vectored machine trap entry.
-pub fn init_trap() {
+///
+/// # Safety
+/// Call once from validated v3.x M-mode startup on CPU0 with MIE off and CPU1 parked.
+pub(super) unsafe fn init_trap() {
     let entry = __axplat_trap_vector as *const () as usize | 3;
     // SAFETY: CPU0 boot owns mtvec and mintthresh; MIE is off and the vector is aligned.
     unsafe { asm!("csrw mtvec, {}", "csrwi 0x347, 31", in(reg) entry, options(nostack)) };

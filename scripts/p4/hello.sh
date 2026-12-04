@@ -153,11 +153,15 @@ case $mode in
             fail 'Probe failed, rebooted, or timed out'
         if [[ $probe == sched ]]; then
             grep -Fxq 'WAIT_ORDER=low,mid,high' <<< "$output" &&
+                grep -Fxq 'WAKE_ORDER=high,mid,low' <<< "$output" &&
+                grep -Fxq 'READY_ORDER=low,mid,high' <<< "$output" &&
                 grep -Fxq 'TASK_ORDER=high,mid,low' <<< "$output" &&
                 grep -Eq '^PREEMPTIONS low_by_high=[1-9][0-9]* low_by_mid=[1-9][0-9]* low_by_monitor=([2-9]|[1-9][0-9]+)$' <<< "$output" &&
                 grep -Eq '^SCHED_SWITCHES total=[1-9][0-9]* preempted=[1-9][0-9]* ' <<< "$output" &&
                 ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Invalid P4 scheduler run'
-            for task in high mid low monitor; do
+            grep -Eq '^SUMMARY task=low runs=1 run_wall_ns=[0-9]+ wake_latency_ns=N/A$' <<< "$output" ||
+                fail 'Missing scheduler metrics for low'
+            for task in high mid monitor; do
                 grep -Eq "^SUMMARY task=$task runs=[1-9][0-9]* run_wall_ns=[0-9]+ wake_latency_ns=[0-9]+$" <<< "$output" ||
                     fail "Missing scheduler metrics for $task"
             done

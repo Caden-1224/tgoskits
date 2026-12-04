@@ -1,10 +1,9 @@
 //! Real-time scheduling demo for ArceOS on QEMU RV32 and ESP32-P4.
 //!
-//! Three FIFO workers (priority 10 / 5 / 1) are parked on a
-//! [`PriorityWaitQueue`] in low-to-high order by a start gate, so the wake
-//! order proves priority handoff rather than arrival order. A monitor task
-//! then preempts the busy low-priority worker while the higher workers wake
-//! from staged sleeps.
+//! [`PriorityWaitQueue`] in low-to-high order by a start
+//! gate. After verifying wake order, a higher-priority monitor makes them
+//! ready together in reverse priority order to exercise the run queue. The
+//! monitor and timed worker wakeups then preempt the busy low-priority task.
 //!
 //! On QEMU, a second phase runs two equal-priority round-robin peers on the same CPU and
 //! records which peer owns each sample, so the tick-driven quantum rotation is
@@ -21,7 +20,9 @@
 use core::hint::spin_loop;
 
 use ax_std::{
-    os::arceos::diagnostics::qperf_runtime_scheduler_metrics_snapshot,
+    os::arceos::{
+        api::time::ax_monotonic_time, diagnostics::qperf_runtime_scheduler_metrics_snapshot,
+    },
     println,
     string::String,
     sync::{
@@ -94,6 +95,7 @@ struct DemoStats {
     low: TaskStats,
     monitor: TaskStats,
     wait_order: Mutex<Vec<&'static str>>,
+    wake_order: Mutex<Vec<&'static str>>,
     run_order: Mutex<Vec<&'static str>>,
     low_busy: AtomicBool,
     low_preempted_by_high: AtomicUsize,
@@ -110,6 +112,7 @@ impl DemoStats {
             low: TaskStats::new(),
             monitor: TaskStats::new(),
             wait_order: Mutex::new(Vec::new()),
+            wake_order: Mutex::new(Vec::new()),
             run_order: Mutex::new(Vec::new()),
             low_busy: AtomicBool::new(false),
             low_preempted_by_high: AtomicUsize::new(0),
@@ -149,9 +152,9 @@ struct DemoShared {
     stats: DemoStats,
     start: PriorityWaitQueue,
     wake: PriorityWaitQueue,
+    dispatch: [PriorityWaitQueue; WORKER_COUNT],
     busy_started: PriorityWaitQueue,
     start_turn: AtomicUsize,
-    wake_generation: AtomicUsize,
 }
 
 impl DemoShared {
@@ -160,9 +163,9 @@ impl DemoShared {
             stats: DemoStats::new(),
             start: PriorityWaitQueue::new(),
             wake: PriorityWaitQueue::new(),
+            dispatch: core::array::from_fn(|_| PriorityWaitQueue::new()),
             busy_started: PriorityWaitQueue::new(),
             start_turn: AtomicUsize::new(0),
-            wake_generation: AtomicUsize::new(0),
         }
     }
 }
@@ -172,12 +175,11 @@ fn worker(shared: Arc<DemoShared>, name: &'static str, index: usize, priority: u
         .start
         .wait_until(|| shared.start_turn.load(Ordering::Acquire) == index);
     shared.stats.wait_order.lock().push(name);
-    let target_generation = WORKER_COUNT - index;
-    shared
-        .wake
-        .wait_until(|| shared.wake_generation.load(Ordering::Acquire) >= target_generation);
+    shared.wake.wait();
 
     let stats = &shared.stats;
+    stats.wake_order.lock().push(name);
+    shared.dispatch[index].wait();
     let task = stats.task(name);
     let entry = Instant::now();
     task.runs.fetch_add(1, Ordering::Relaxed);
@@ -207,16 +209,18 @@ fn worker(shared: Arc<DemoShared>, name: &'static str, index: usize, priority: u
         } else {
             MID_WAKE_DELAY_MS
         });
-        let deadline = Instant::now() + wake_after;
-        thread::sleep(wake_after);
-        let resumed = Instant::now();
+        let deadline = ax_monotonic_time() + wake_after;
+        thread::sleep_until(deadline);
+        let resumed = ax_monotonic_time();
         task.wake_latency_ns.store(
-            resumed.duration_since(deadline).as_nanos() as u64,
+            resumed.saturating_sub(deadline).as_nanos() as u64,
             Ordering::Relaxed,
         );
         stats.record_preemption(name);
-        task.run_wall_ns
-            .fetch_add(resumed.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        task.run_wall_ns.fetch_add(
+            ax_monotonic_time().saturating_sub(resumed).as_nanos() as u64,
+            Ordering::Relaxed,
+        );
     }
 
     stats.workers_done.fetch_add(1, Ordering::Release);
@@ -237,45 +241,51 @@ fn monitor(shared: Arc<DemoShared>) {
         thread::yield_now();
     }
 
-    // All three are queued. notify_one must pick high, then mid, regardless
-    // of their low-to-high arrival order.
-    for expected in 1..WORKER_COUNT {
-        shared.wake_generation.store(expected, Ordering::Release);
+    // Fair monitor cannot resume until each selected FIFO worker has parked on
+    // its second queue. That lets us verify wake order independently of run order.
+    for expected in 1..=WORKER_COUNT {
         assert!(shared.wake.notify_one(), "wake queue must have a waiter");
-        while shared.stats.run_order.lock().len() < expected {
+        while shared.stats.wake_order.lock().len() < expected {
             thread::yield_now();
         }
     }
 
-    // High and mid are waiting for the busy interval to start. Raise the monitor
-    // above the low worker so its periodic wakes preempt the workload.
+    // A FIFO monitor above every worker makes all three runnable, low first,
+    // without letting any run until it sleeps. The run queue must pick high first.
     thread::set_current_policy(SchedPolicy::Fifo {
         priority: MONITOR_PRIORITY,
     })
     .expect("set monitor FIFO policy");
-    shared
-        .wake_generation
-        .store(WORKER_COUNT, Ordering::Release);
-    assert!(shared.wake.notify_one(), "wake queue must have low waiter");
+    for gate in &shared.dispatch {
+        assert!(gate.notify_one(), "dispatch queue must have its worker");
+        assert!(
+            shared.stats.run_order.lock().is_empty(),
+            "worker ran before monitor blocked"
+        );
+    }
+    println!("READY_ORDER=low,mid,high");
 
     let mut tick = 0;
-    while shared.stats.workers_done.load(Ordering::Acquire) < WORKER_COUNT {
-        let deadline = Instant::now() + Duration::from_millis(MONITOR_TICK_MS);
-        thread::sleep(Duration::from_millis(MONITOR_TICK_MS));
+    loop {
+        let deadline = ax_monotonic_time() + Duration::from_millis(MONITOR_TICK_MS);
+        thread::sleep_until(deadline);
+        let tick_start = ax_monotonic_time();
         tick += 1;
-        let tick_start = Instant::now();
         shared.stats.monitor.runs.fetch_add(1, Ordering::Relaxed);
-        shared
-            .stats
-            .monitor
-            .run_wall_ns
-            .fetch_add(tick_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         shared.stats.monitor.wake_latency_ns.store(
-            Instant::now().duration_since(deadline).as_nanos() as u64,
+            tick_start.saturating_sub(deadline).as_nanos() as u64,
             Ordering::Relaxed,
         );
         println!("MONITOR tick={tick}");
         shared.stats.record_preemption("monitor");
+        let done = shared.stats.workers_done.load(Ordering::Acquire) == WORKER_COUNT;
+        shared.stats.monitor.run_wall_ns.fetch_add(
+            ax_monotonic_time().saturating_sub(tick_start).as_nanos() as u64,
+            Ordering::Relaxed,
+        );
+        if done {
+            break;
+        }
     }
 }
 
@@ -357,11 +367,12 @@ fn round_robin_phase() {
 }
 
 fn print_summary(name: &str, task: &TaskStats) {
+    let wake_latency = task.wake_latency_ns.load(Ordering::Acquire);
+    let wake_latency: &dyn core::fmt::Display = if name == "low" { &"N/A" } else { &wake_latency };
     println!(
-        "SUMMARY task={name} runs={} run_wall_ns={} wake_latency_ns={}",
+        "SUMMARY task={name} runs={} run_wall_ns={} wake_latency_ns={wake_latency}",
         task.runs.load(Ordering::Acquire),
         task.run_wall_ns.load(Ordering::Acquire),
-        task.wake_latency_ns.load(Ordering::Acquire),
     );
 }
 
@@ -391,12 +402,14 @@ pub extern "C" fn main() {
 
     let stats = &shared.stats;
     let wait_order = stats.wait_order.lock().clone();
+    let wake_order = stats.wake_order.lock().clone();
     let run_order = stats.run_order.lock().clone();
     let low_by_high = stats.low_preempted_by_high.load(Ordering::Acquire);
     let low_by_mid = stats.low_preempted_by_mid.load(Ordering::Acquire);
     let low_by_monitor = stats.low_preempted_by_monitor.load(Ordering::Acquire);
 
     println!("WAIT_ORDER={}", wait_order.join(","));
+    println!("WAKE_ORDER={}", wake_order.join(","));
     println!("TASK_ORDER={}", run_order.join(","));
     for (name, task) in [
         ("high", &stats.high),
@@ -423,10 +436,11 @@ pub extern "C" fn main() {
         ["low", "mid", "high"],
         "workers must queue low to high"
     );
+    assert_eq!(wake_order, ["high", "mid", "low"], "priority handoff");
     assert_eq!(
         run_order,
         ["high", "mid", "low"],
-        "priority handoff must wake high first"
+        "FIFO run queue must choose by priority, not enqueue order"
     );
     assert!(low_by_high >= 1, "high worker must preempt the low worker");
     assert!(low_by_mid >= 1, "mid worker must preempt the low worker");

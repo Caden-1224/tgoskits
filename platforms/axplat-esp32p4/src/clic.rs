@@ -308,7 +308,9 @@ pub(crate) fn program_oneshot(deadline: u64) {
     write_reg(TIMER_CONF, RUN_UNIT0);
     write_reg(INT_CLR, TARGET0);
     write_reg(ALARM_CONF, 0);
-    load_alarm(deadline);
+    // SYSTIMER ticks are 62.5 ns. Replace a stale deadline with a nonzero delta
+    // from a fresh latch while the caller excludes IRQ readers of UNIT0.
+    load_alarm(deadline.max(counter() + 1));
     write_reg(INT_ENA, TARGET0);
 }
 

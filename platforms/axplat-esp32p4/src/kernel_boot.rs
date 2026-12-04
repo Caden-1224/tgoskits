@@ -4,6 +4,8 @@ core::arch::global_asm!(include_str!("kernel_boot.S"), rust_entry = sym rust_ent
 
 extern "C" fn rust_entry() -> ! {
     assert!(crate::supported_revision(), "ESP32-P4 v3.x required");
+    // SAFETY: The ROM entry has masked MIE and only CPU0 has entered the image.
+    unsafe { crate::runtime::init_trap() };
     // SAFETY: Only CPU0 is active and no watchdog consumer has been started.
     assert!(unsafe { crate::release_boot_watchdogs() });
     init_percpu_layout();

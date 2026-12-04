@@ -25,8 +25,14 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 
 fn gen_selected_platform() -> Result<()> {
-    let crate_name =
-        env::var(PLATFORM_CRATE_ENV).unwrap_or_else(|_| default_platform_crate().to_string());
+    let selected = default_platform_crate();
+    let crate_name = env::var(PLATFORM_CRATE_ENV).unwrap_or_else(|_| selected.to_string());
+    if (selected == "axplat_esp32p4") != (crate_name == "axplat_esp32p4") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "ESP32-P4 requires the RV32 esp32p4 feature and matching linker script",
+        ));
+    }
     let content = selected_platform_source(&crate_name);
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     fs::write(out_dir.join(SELECTED_PLATFORM_NAME), content)

@@ -153,7 +153,8 @@ fn init_cpu_traps() {
             unsafe { ax_cpu::boot::El1::init_trap() };
         }
         target_arch = "riscv32" => {
-            // The M-mode trap vector is owned by the static platform crate.
+            // The P4's validated ROM entry has already installed its CLIC vector.
+            #[cfg(not(feature = "esp32p4"))]
             crate::platform::init_trap();
         }
         _ => {

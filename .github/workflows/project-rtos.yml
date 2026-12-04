@@ -1,0 +1,108 @@
+name: Project RTOS Matrix
+
+# Host, loom and QEMU RV32 layers for the RTOS project. The host layer runs the
+# ax-task host suite (all inline loom models + queue_isr_loom) and the ax-runtime
+# host suite, so the separate focused `loom` layer is local-only to avoid
+# executing the same models twice. The P4 layer needs a physical board and a
+# serial port and stays local as well. The matrix document lives in the local
+# project workspace (`project/`), which is intentionally not committed.
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+      - "feat/**"
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "components/ax-task/**"
+      - "components/axcpu/**"
+      - "components/cpu-local/**"
+      - "components/percpu/**"
+      - "os/arceos/modules/axruntime/**"
+      - "os/arceos/modules/axhal/**"
+      - "os/arceos/modules/axsync/**"
+      - "platforms/axplat-qemu-riscv32/**"
+      - "platforms/axplat-esp32p4/**"
+      - "apps/arceos/qemu-rv32-*/**"
+      - "apps/arceos/rt-sched-demo/**"
+      - "apps/arceos/sched-policy-demo/**"
+      - "os/arceos/configs/qemu/qemu-riscv32.toml"
+      - "scripts/targets/bare/riscv32*"
+      - "scripts/riscv32/**"
+      - "scripts/p4/**"
+      - "scripts/test/ax-task-host-suite.sh"
+      - "scripts/test/project-rtos-matrix.sh"
+      - ".github/workflows/project-rtos.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "components/ax-task/**"
+      - "components/axcpu/**"
+      - "components/cpu-local/**"
+      - "components/percpu/**"
+      - "os/arceos/modules/axruntime/**"
+      - "os/arceos/modules/axhal/**"
+      - "os/arceos/modules/axsync/**"
+      - "platforms/axplat-qemu-riscv32/**"
+      - "platforms/axplat-esp32p4/**"
+      - "apps/arceos/qemu-rv32-*/**"
+      - "apps/arceos/rt-sched-demo/**"
+      - "apps/arceos/sched-policy-demo/**"
+      - "os/arceos/configs/qemu/qemu-riscv32.toml"
+      - "scripts/targets/bare/riscv32*"
+      - "scripts/riscv32/**"
+      - "scripts/p4/**"
+      - "scripts/test/ax-task-host-suite.sh"
+      - "scripts/test/project-rtos-matrix.sh"
+      - ".github/workflows/project-rtos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: project-rtos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  host-loom-qemu:
+    name: Host + Loom + QEMU RV32
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install QEMU and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            libclang-dev \
+            libudev-dev \
+            ninja-build \
+            pkg-config \
+            qemu-system-misc
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: project-rtos
+
+      - name: Host layer
+        run: ./scripts/test/project-rtos-matrix.sh host
+
+      - name: QEMU RV32 layer
+        run: ./scripts/test/project-rtos-matrix.sh qemu

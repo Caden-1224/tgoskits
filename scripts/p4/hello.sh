@@ -14,7 +14,7 @@ fail() { echo "$*" >&2; exit 1; }
 
 case $probe in
     hello) expected=P4_HELLO_OK ;;
-    clic) expected=P4_CLIC_OK ;;
+    clic) expected='P4_CLIC_OK masked=1 returned=2 repeats=0' ;;
     *) fail 'P4_PROBE must be hello or clic' ;;
 esac
 example="p4-$probe"
@@ -25,9 +25,11 @@ build() {
     local target_dir="$PWD/target/p4/$profile"
     mkdir -p "$target_dir"
     map="$target_dir/$example.map"
+    # axbuild has no standalone Cargo example/ROM image entry. Match its bare
+    # CargoBuildTarget options while supplying the platform's linker and map.
     P4_HELLO_PROFILE="$profile" P4_HELLO_MAP="$map" cargo build --release --locked \
         -p axplat-esp32p4 --example "$example" --target-dir "$target_dir" \
-        --target "scripts/targets/bare/$triplet.json" -Zjson-target-spec -Zbuild-std=core
+        --target "scripts/targets/bare/$triplet.json" -Zjson-target-spec -Zbuild-std=core,alloc
     elf="$target_dir/$triplet/release/examples/$example"
     printf 'ELF: %s (%s bytes)\nMap: %s\n' "$elf" "$(wc -c < "$elf")" "$map"
 }
@@ -110,5 +112,23 @@ case $mode in
         exec "$espflash" monitor --chip esp32p4 --port "$port" --monitor-baud 115200 \
             --non-interactive --no-addresses --skip-update-check
         ;;
-    *) fail 'Usage: hello.sh {build [direct|idf-v3|idf-legacy]|flash PORT [--idf]|monitor PORT}' ;;
+    check)
+        [[ -n $port ]] || fail 'Usage: hello.sh check PORT'
+        log=$(mktemp)
+        trap 'rm -f -- "$log"' EXIT
+        status=0
+        timeout --kill-after=5s -s INT 15 "$espflash" monitor --chip esp32p4 --port "$port" \
+            --monitor-baud 115200 --non-interactive --no-addresses --skip-update-check \
+            >"$log" || status=$?
+        tr -d '\r' <"$log"
+        [[ $status == 124 ]] || fail "Monitor exited before the observation window (status $status)"
+        output=$(tr -d '\r' <"$log")
+        if [[ $probe == clic ]]; then
+            [[ $(grep -Fxc 'P4_CLIC_START' <<< "$output") == 1 ]] || fail 'Missing or repeated CLIC start marker'
+        fi
+        [[ $(grep -Fxc "$expected" <<< "$output") == 1 ]] &&
+            [[ $(grep -c '^rst:' <<< "$output") == 1 ]] &&
+            ! grep -Eq '^P4_.*FAILED' <<< "$output" || fail 'Probe failed, rebooted, or timed out'
+        ;;
+    *) fail 'Usage: hello.sh {build [direct|idf-v3|idf-legacy]|flash PORT [--idf]|monitor PORT|check PORT}' ;;
 esac

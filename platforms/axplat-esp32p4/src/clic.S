@@ -11,8 +11,7 @@ p4_clic_entry:
     csrr t0, mcause
     bgez t0, .Lunexpected
     /* CLIC mcause also contains prior privilege and interrupt-level fields. */
-    slli t0, t0, 20
-    srli t0, t0, 20
+    andi t0, t0, 0x3f
     li t1, {timer_irq}
     bne t0, t1, .Lunexpected
 
@@ -22,6 +21,7 @@ p4_clic_entry:
     sw t1, 0(t0)
     fence iorw, iorw
     lla t0, {entries}
+    li t1, 1
     amoadd.w zero, t1, (t0)
 
     lw t1, 4(sp)

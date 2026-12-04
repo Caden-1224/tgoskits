@@ -36,6 +36,8 @@ const RUN_UNIT0: u32 = (1 << 31) | (1 << 30); // Clock and UNIT0 enabled, no sta
 const ALARM_DELAY: u64 = 32_000; // 2 ms at the XTAL-derived 16 MHz counter rate.
 const OBSERVE_TICKS: u32 = 160_000; // 10 ms, with the CLIC line left enabled.
 
+// Relaxed is sufficient: only CPU0 accesses this count, which publishes no other memory.
+// The ISR separately orders device acknowledgement with an I/O fence.
 static ENTRIES: AtomicU32 = AtomicU32::new(0);
 
 global_asm!(
@@ -50,14 +52,34 @@ unsafe extern "C" {
     fn p4_clic_entry();
 }
 
+/// Failure stages of the single-source probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClicProbeError {
+    /// This silicon revision does not use the supported CLIC layout.
+    UnsupportedRevision,
+    /// The alarm failed to stay pending without delivery at the mask threshold.
+    MaskedAlarm,
+    /// The first alarm failed to return exactly once with both pending bits cleared.
+    FirstDelivery,
+    /// The rearmed alarm failed to return exactly once with both pending bits cleared.
+    SecondDelivery,
+}
+
 /// Verify on HP CPU0 that a pending alarm is masked at its own level, then
 /// delivered exactly once per arm when unmasked. Leaves interrupts disabled.
 ///
 /// # Safety
-/// Call only once, in standalone v3.x M-mode startup with CPU1 parked and
+/// Call only once, in standalone ESP32-P4 M-mode startup with CPU1 parked and
 /// interrupts disabled. This replaces `mtvec`, resets the Interrupt Matrix,
 /// and takes exclusive ownership of the SYSTIMER and CPU0 CLIC.
-pub unsafe fn probe_clic_timer() -> Result<(), &'static str> {
+pub unsafe fn probe_clic_timer() -> Result<(), ClicProbeError> {
+    // ESP-IDF efuse_ll_get_chip_wafer_version_major: RD_MAC_SYS_2 is read-only
+    // and has the same layout in hw_ver1 and hw_ver3. Never program eFuses.
+    let revision = read_reg(0x5012_d04c);
+    let major = ((revision >> 21) & 4) | ((revision >> 4) & 3);
+    if major != 3 {
+        return Err(ClicProbeError::UnsupportedRevision);
+    }
     // SAFETY: Exclusive CPU0 trap setup. The entry is 64-byte aligned and preserves interrupted
     // state on the only returning path. v3.x exposes the standard mintthresh CSR.
     unsafe {
@@ -70,14 +92,15 @@ pub unsafe fn probe_clic_timer() -> Result<(), &'static str> {
         );
     }
 
-    write_reg(CLIC, 3); // All three implemented control bits encode the interrupt level.
+    write_reg(CLIC, 3); // v3 MNLBITS=3; leave the other mode fields at zero.
+    // TRM §2.9.2.6: aligned word accesses atomically cover IP/IE/ATTR/CTL.
+    // IE=0 disables delivery; IP=0 clears edge pending (level pending follows the source).
     for irq in [3, 7].into_iter().chain(16..48) {
-        write_reg(
-            CLIC + 0x1000 + 4 * irq,
-            (TIMER_ATTR << 16) | (UNMASKED_THRESHOLD << 24),
-        );
+        configure_line(irq, UNMASKED_THRESHOLD, false);
     }
 
+    // ESP-IDF hw_ver3 hp_sys_clkrst_reg.h: change only INTRMTX/SYSTIMER clock gates
+    // and SYSTIMER clock select; preserve unrelated clocks and reserved fields.
     let apb_clk = HP_CLKRST + 0x1c;
     write_reg(apb_clk, read_reg(apb_clk) | (1 << 23) | (1 << 4));
     let timer_clk = HP_CLKRST + 0x98;
@@ -90,17 +113,14 @@ pub unsafe fn probe_clic_timer() -> Result<(), &'static str> {
     write_reg(INT_CLR, TARGET0);
     write_reg(INT_ENA, TARGET0);
     write_reg(TIMER_ROUTE, TIMER_IRQ as u32);
-    write_reg(
-        TIMER_CLIC_CTRL,
-        (LEVEL << 24) | (TIMER_ATTR << 16) | CLIC_ENABLE,
-    );
+    configure_line(TIMER_IRQ, LEVEL, true);
 
     arm_alarm();
     // SAFETY: Only the installed alarm line is enabled. It must remain masked by mintthresh.
     unsafe { asm!("fence iorw, iorw", "csrsi mstatus, 8", options(nostack)) };
     observe();
     let result = if !alarm_pending() || ENTRIES.load(Relaxed) != 0 {
-        Err("alarm did not stay pending at the mask threshold")
+        Err(ClicProbeError::MaskedAlarm)
     } else {
         // SAFETY: The installed entry can now service the pending alarm. MIE stays on during the
         // observation windows so a stale level would retrigger, rather than being hidden by a mask.
@@ -109,21 +129,21 @@ pub unsafe fn probe_clic_timer() -> Result<(), &'static str> {
         };
         observe();
         if !delivered_once(1) {
-            Err("first alarm did not return exactly once")
+            Err(ClicProbeError::FirstDelivery)
         } else {
             arm_alarm();
             observe();
             if delivered_once(2) {
                 Ok(())
             } else {
-                Err("second alarm did not return exactly once")
+                Err(ClicProbeError::SecondDelivery)
             }
         }
     };
 
     // SAFETY: Stop delivery before removing the only route.
     unsafe { asm!("csrci mstatus, 8", options(nostack)) };
-    write_reg(TIMER_CLIC_CTRL, (LEVEL << 24) | (TIMER_ATTR << 16));
+    configure_line(TIMER_IRQ, LEVEL, false);
     write_reg(INT_ENA, 0);
     write_reg(TIMER_CONF, RUN_UNIT0);
     write_reg(INT_CLR, TARGET0);
@@ -131,7 +151,15 @@ pub unsafe fn probe_clic_timer() -> Result<(), &'static str> {
     result
 }
 
+fn configure_line(irq: usize, level: u32, enabled: bool) {
+    write_reg(
+        CLIC + 0x1000 + 4 * irq,
+        (level << 24) | (TIMER_ATTR << 16) | if enabled { CLIC_ENABLE } else { 0 },
+    );
+}
+
 fn pulse_reset(addr: usize, bit: u32) {
+    // These are R/W reset control bits, not W1C registers; preserve other reset controls.
     let prev = read_reg(addr) & !bit;
     write_reg(addr, prev | bit);
     write_reg(addr, prev);

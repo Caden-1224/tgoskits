@@ -38,6 +38,7 @@ const SYSTIMER_HZ: u32 = 16_000_000;
 const TICK_PERIOD_TICKS: u32 = SYSTIMER_HZ / 1_000;
 const TICK_INTERVALS: usize = 1_000;
 const SAMPLE_COUNT: usize = TICK_INTERVALS + 1;
+const LATENCY_SAMPLES: usize = 256;
 const ALARM_DELAY: u64 = 32_000; // 2 ms at the XTAL-derived 16 MHz counter rate.
 const OBSERVE_TICKS: u32 = 160_000; // 10 ms, with the CLIC line left enabled.
 
@@ -51,6 +52,8 @@ global_asm!(
     include_str!("clic.S"),
     timer_irq = const TIMER_IRQ,
     int_clr = const INT_CLR,
+    unit0_op = const UNIT0_OP,
+    value_lo = const VALUE_LO,
     target0 = const TARGET0,
     entries = sym ENTRIES,
     samples = sym SAMPLES,
@@ -59,6 +62,7 @@ global_asm!(
 
 unsafe extern "C" {
     fn p4_clic_entry();
+    fn p4_latency_entry();
 }
 
 /// Failure stages of the single-source probe.
@@ -72,6 +76,18 @@ pub enum ClicProbeError {
     FirstDelivery,
     /// The rearmed alarm failed to return exactly once with both pending bits cleared.
     SecondDelivery,
+}
+
+/// Failure stages of the one-shot IRQ latency probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrqLatencyError {
+    /// This silicon revision does not use the supported CLIC layout.
+    UnsupportedRevision,
+    /// A latency sample was missing, repeated, or inconsistent with the alarm deadline.
+    LatencySample {
+        /// Zero-based index of the failed alarm.
+        index: usize,
+    },
 }
 
 /// Failure stages of the periodic tick probe.
@@ -125,7 +141,7 @@ impl TickReport {
 /// and takes exclusive ownership of the SYSTIMER and CPU0 CLIC.
 pub unsafe fn probe_clic_timer() -> Result<(), ClicProbeError> {
     // SAFETY: The caller guarantees exclusive CPU0 startup ownership.
-    if !unsafe { init_timer_irq() } {
+    if !unsafe { init_timer_irq(p4_clic_entry) } {
         return Err(ClicProbeError::UnsupportedRevision);
     }
     write_reg(ALARM_CONF, 0); // UNIT0, one-shot.
@@ -168,7 +184,7 @@ pub unsafe fn probe_clic_timer() -> Result<(), ClicProbeError> {
 /// counter. Clears `mcountinhibit.CY` without restoring it. Leaves interrupts disabled.
 pub unsafe fn probe_periodic_tick() -> Result<TickReport, TickProbeError> {
     // SAFETY: The caller guarantees exclusive CPU0 startup ownership.
-    if !unsafe { init_timer_irq() } {
+    if !unsafe { init_timer_irq(p4_clic_entry) } {
         return Err(TickProbeError::UnsupportedRevision);
     }
     // SAFETY: This standalone probe owns the CPU performance counter; enable mcycle.
@@ -241,6 +257,50 @@ pub unsafe fn probe_periodic_tick() -> Result<TickReport, TickProbeError> {
     })
 }
 
+/// Measures one-shot alarm deadline to the ISR's early UNIT0 latch, in 16 MHz ticks.
+///
+/// # Safety
+/// Same exclusive startup and cycle-counter requirements as [`probe_periodic_tick`].
+/// Leaves interrupts disabled.
+pub unsafe fn probe_timer_latency() -> Result<[u32; LATENCY_SAMPLES], IrqLatencyError> {
+    // SAFETY: The caller owns CPU0 and both counters. The alternate vector timestamps UNIT0.
+    if !unsafe { init_timer_irq(p4_latency_entry) } {
+        return Err(IrqLatencyError::UnsupportedRevision);
+    }
+    write_reg(ALARM_CONF, 0);
+    write_reg(INT_ENA, TARGET0);
+    // SAFETY: This probe owns mcycle and the installed timer route; MIE is still disabled.
+    unsafe {
+        asm!("csrci mcountinhibit, 1", "csrw 0x347, {level}",
+             level = in(reg) UNMASKED_THRESHOLD, options(nostack));
+    }
+    let result = (|| {
+        let mut samples = [0; LATENCY_SAMPLES];
+        for (index, sample) in samples.iter_mut().enumerate() {
+            write_reg(TIMER_CONF, RUN_UNIT0);
+            let deadline = counter() + ALARM_DELAY;
+            load_alarm(deadline);
+            let start = cycle();
+            // SAFETY: Only TARGET0 can fire. Foreground must not latch UNIT0 with MIE set.
+            unsafe { asm!("fence iorw, iorw", "csrsi mstatus, 8", options(nostack)) };
+            while ENTRIES.load(Relaxed) == index as u32 && cycle().wrapping_sub(start) < 50_000_000
+            {
+                spin_loop();
+            }
+            // SAFETY: The alarm is one-shot. Mask before the next foreground latch.
+            unsafe { asm!("csrci mstatus, 8", options(nostack)) };
+            *sample = SAMPLES[index].load(Relaxed).wrapping_sub(deadline as u32);
+            if !delivered_once(index as u32 + 1) || u64::from(*sample) >= ALARM_DELAY {
+                return Err(IrqLatencyError::LatencySample { index });
+            }
+        }
+        Ok(samples)
+    })();
+    // SAFETY: This probe still exclusively owns the route.
+    unsafe { stop_timer_irq() };
+    result
+}
+
 fn cycle() -> u32 {
     let cycles;
     // SAFETY: Reading mcycle in M-mode has no side effects.
@@ -253,7 +313,7 @@ fn cycle() -> u32 {
 /// # Safety
 /// Call on HP CPU0 in ESP32-P4 M-mode startup with MIE off, CPU1 parked, and exclusive
 /// ownership of the CLIC, Interrupt Matrix and SYSTIMER.
-unsafe fn init_timer_irq() -> bool {
+unsafe fn init_timer_irq(entry: unsafe extern "C" fn()) -> bool {
     if !crate::supported_revision() {
         return false;
     }
@@ -263,7 +323,7 @@ unsafe fn init_timer_irq() -> bool {
         asm!(
             "csrw mtvec, {entry}",
             "csrw 0x347, {level}",
-            entry = in(reg) p4_clic_entry as *const () as usize | 3,
+            entry = in(reg) entry as usize | 3,
             level = in(reg) LEVEL,
             options(nostack),
         );

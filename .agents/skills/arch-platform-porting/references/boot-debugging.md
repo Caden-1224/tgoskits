@@ -329,6 +329,8 @@ P4 HP 核仅支持 CLIC 模式（`mtvec.MODE=3`），不可套用 QEMU RV32 的 
 
 `P4_PROBE=sched scripts/p4/hello.sh ...` 使用 ROM 的 flash XIP 和 L2MEM 数据/栈/堆运行单核 ArceOS。此配置使用 RV32IMAC 软浮点 ABI；不要在不保存 FP 上下文的 RV32 任务上使用 ILP32F。CLIC 运行时 trap 保存完整整数现场与 `mcause`，先用 MIE 关闭的 `mret` 恢复前一中断等级，再允许公共 IRQ 路径切换任务，最后用保存的 CSR 返回。裸机 tick 探针测量的是周期模式；ArceOS 使用同一 SYSTIMER 的单次绝对 deadline 接口。若启动在调度器、服务线程或串口初始化处分配失败，先检查线程容量、服务栈预算和是否给无 runtime UART 的配置分配了串口邮箱，不扩大 ROM 保留内存区。
 
+[独立性能探针](../../../../apps/arceos/rtos-perf/README.md)中，`P4_PROBE=irq-latency` 的备用 trap 入口在确认来源后锁存 SYSTIMER UNIT0 并清外设；前台打开 MIE 后不得锁存同一个 UNIT0。比较器 deadline 到 latch 的差值包含入口指令及 MMIO，不等于外部信号到 ISR 首条指令。原有 `P4_PROBE=tick` 入口仍采 `mcycle`，用来测相邻到达间隔。
+
 ## RK3576 ROCK 4D 板卡
 
 维护中的 ROCK 4D 使用仓库设备树和能通过板卡运行器加载 StarryOS 映像及设备树的 U-Boot 固件。固件必须实现设备树声明的 PSCI 1.0 `smc`，否则即使映像和处理器拓扑正确也无法释放次处理器。

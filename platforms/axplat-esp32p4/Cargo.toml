@@ -33,6 +33,11 @@ name = "p4-tick"
 test = false
 bench = false
 
+[[example]]
+name = "p4-irq-latency"
+test = false
+bench = false
+
 [[package.metadata.clippy.configurations]]
 name = "esp32p4"
 target = "riscv32imafc-unknown-none-elf"

@@ -6,7 +6,10 @@ mod clic;
 
 use core::{hint::spin_loop, ptr::without_provenance_mut};
 
-pub use clic::{ClicProbeError, TickProbeError, TickReport, probe_clic_timer, probe_periodic_tick};
+pub use clic::{
+    ClicProbeError, IrqLatencyError, TickProbeError, TickReport, probe_clic_timer,
+    probe_periodic_tick, probe_timer_latency,
+};
 
 #[cfg(not(feature = "arceos"))]
 core::arch::global_asm!(include_str!("boot.S"));

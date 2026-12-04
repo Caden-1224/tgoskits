@@ -1,0 +1,14 @@
+environment,metric,n,unit,min,mean,p99,max,value,evidence
+p4-v3.2-arceos,fifo_yield_handoff,10000,mcycle,4126,6183,16118,17136,,p4-rtos-perf.log
+p4-v3.2-arceos,deadline_to_resume,256,ns,3372125,13483602,15966062,21845875,,p4-rtos-perf.log
+p4-v3.2-arceos,queue_spsc_rate,4096,msg/s,,,,,142,p4-rtos-perf.log
+p4-v3.2-arceos,queue_spsc_latency,4096,ns,,65813541,,,,p4-rtos-perf.log
+p4-v3.2-arceos,frame_diff_160x120,256,mcycle,360326,372517,398356,2375187,,p4-rtos-perf.log
+p4-v3.2-bare,alarm_to_isr_latch,256,systimer_ticks,28,29.5,30,36,,p4-irq-latency.log
+p4-v3.2-bare,tick_interval,1000,ns,998950,999975,,1001175,,p4-tick.log
+p4-v3.2-bare,tick_jitter_pp,1000,ns,,,,,2225,p4-tick.log
+qemu-rv32-tcg,fifo_yield_handoff,10000,mcycle,6251,7339,10615,887335,,qemu-rv32.log
+qemu-rv32-tcg,deadline_to_resume,256,ns,165400,379705,1426800,1880700,,qemu-rv32.log
+qemu-rv32-tcg,queue_spsc_rate,4096,msg/s,,,,,41428,qemu-rv32.log
+qemu-rv32-tcg,queue_spsc_latency,4096,ns,,226567,,,,qemu-rv32.log
+qemu-rv32-tcg,frame_diff_160x120,256,mcycle,62866,69615,134800,525375,,qemu-rv32.log

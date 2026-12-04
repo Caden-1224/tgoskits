@@ -18,13 +18,15 @@ case $probe in
     clic) expected='P4_CLIC_OK masked=1 returned=2 repeats=0'; start=P4_CLIC_START ;;
     tick) expected=P4_TICK_OK; start=P4_TICK_START ;;
     sched) expected=P4_SCHED_OK; start='platform = esp32p4' ;;
-    *) fail 'P4_PROBE must be hello, clic, tick or sched' ;;
+    irq-latency) expected=P4_IRQ_LATENCY_OK; start=P4_IRQ_LATENCY_START ;;
+    rtos-perf) expected='RTOS_PERF_OK env=p4'; start='RTOS_PERF_START env=p4' ;;
+    *) fail 'P4_PROBE must be hello, clic, tick, sched, irq-latency or rtos-perf' ;;
 esac
 example="p4-$probe"
 
 build() {
     local profile=$1
-    [[ $probe == hello || $profile == v3 ]] || fail 'The CLIC and tick probes require ESP32-P4 revision v3.x'
+    [[ $probe == hello || $profile == v3 ]] || fail 'This probe requires ESP32-P4 revision v3.x'
     local target_dir="$PWD/target/p4/$profile"
     mkdir -p "$target_dir"
     map="$target_dir/$example.map"
@@ -43,19 +45,23 @@ flash_path() {
 }
 
 build_direct() {
-    if [[ $probe == sched ]]; then
-        local target_dir="$PWD/target/p4/arceos"
+    if [[ $probe == sched || $probe == rtos-perf ]]; then
+        local target_dir="$PWD/target/p4/arceos" package=qemu-rv32-sched config=esp32p4
+        if [[ $probe == rtos-perf ]]; then
+            package=rtos-perf
+            config=esp32p4-rtos-perf
+        fi
         mkdir -p "$target_dir"
         # Reuse axbuild's RV32 freestanding recipe, not its QEMU platform.
         CARGO_TARGET_DIR="$target_dir" cargo xtask arceos build --preset qemu-riscv32 \
-            --package qemu-rv32-sched --config os/arceos/configs/esp32p4.toml
-        elf="$target_dir/$triplet_base/release/qemu-rv32-sched"
-        image="$target_dir/p4-sched.bin"
+            --package "$package" --config "os/arceos/configs/$config.toml"
+        elf="$target_dir/$triplet_base/release/$package"
+        image="$target_dir/$example.bin"
         # The XIP linker script assigns flash LMAs, including the .data copy.
         riscv64-linux-gnu-objcopy -O binary "$elf" "$image"
         [[ $(od -An -tx1 -N8 "$image" | tr -d ' \n') == 1d04dbae1d04dbae ]] ||
-            fail 'Missing ROM direct boot magic in scheduler image'
-        echo "Map: $target_dir/p4-sched.map"
+            fail 'Missing ROM direct boot magic in ArceOS image'
+        echo "Map: $target_dir/$example.map"
         return
     fi
     build v3
@@ -86,7 +92,7 @@ build_direct() {
 }
 
 build_idf() {
-    [[ $probe != sched ]] || fail 'The ArceOS scheduler image supports only v3.x ROM direct boot'
+    [[ $probe != sched && $probe != rtos-perf ]] || fail 'The ArceOS image supports only v3.x ROM direct boot'
     build "$1"
     image="${map%.map}-idf.bin"
     "$espflash" save-image --chip esp32p4 --flash-size "$2" --min-chip-rev "$3" \
@@ -123,7 +129,7 @@ case $mode in
         esac
         print_image
         flash_baud=115200
-        if [[ $probe == sched ]]; then flash_baud=460800; fi
+        if [[ $probe == sched || $probe == rtos-perf ]]; then flash_baud=460800; fi
         "$espflash" write-bin --chip esp32p4 --port "$port" --baud "$flash_baud" \
             --non-interactive --skip-update-check 0x0 "$(flash_path "$image")"
         ;;
@@ -138,7 +144,9 @@ case $mode in
         log=$(mktemp)
         trap 'rm -f -- "$log"' EXIT
         status=0
-        timeout --kill-after=5s -s INT 15 "$espflash" monitor --chip esp32p4 --port "$port" \
+        seconds=15
+        if [[ $probe == rtos-perf ]]; then seconds=75; fi
+        timeout --kill-after=5s -s INT "$seconds" "$espflash" monitor --chip esp32p4 --port "$port" \
             --monitor-baud 115200 --non-interactive --no-addresses --skip-update-check \
             >"$log" || status=$?
         tr -d '\r' <"$log"
@@ -151,6 +159,10 @@ case $mode in
             [[ $(grep -c '^rst:' <<< "$output") == 1 ]] &&
             ! grep -Eqi '^P4_.*FAILED|ARCEOS_PANIC_EMERGENCY|panicked at' <<< "$output" ||
             fail 'Probe failed, rebooted, or timed out'
+        if [[ $probe == rtos-perf ]]; then
+            grep -Fxq 'platform = esp32p4' <<< "$output" &&
+                ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Invalid P4 benchmark boot'
+        fi
         if [[ $probe == sched ]]; then
             grep -Fxq 'WAIT_ORDER=low,mid,high' <<< "$output" &&
                 grep -Fxq 'WAKE_ORDER=high,mid,low' <<< "$output" &&

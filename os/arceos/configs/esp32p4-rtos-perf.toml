@@ -1,0 +1,14 @@
+# Same ESP32-P4 v3.x runtime as the scheduler demo, with a separate link map.
+target = "riscv32imac-unknown-none-elf"
+features = ["esp32p4"]
+log = "Warn"
+rustflags = [
+    "-Crelocation-model=static",
+    "-Clink-arg=--no-pie",
+    "-Clink-arg=--no-relax",
+    "-Clink-arg=-Map=target/p4/arceos/p4-rtos-perf.map",
+]
+
+[runtime]
+task_stack_size = 0x2000
+scheduler_tick_ms = 1

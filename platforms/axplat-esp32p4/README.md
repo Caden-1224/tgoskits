@@ -73,6 +73,10 @@ scripts/p4/hello.sh check COM5
 - **中断**：运行时复用 SYSTIMER/CLIC 单源路由，按 ArceOS clockevent 的绝对 deadline 设置单次比较器（调度 tick 配置 1 ms）；已过期 deadline 至少延后一个 SYSTIMER tick。不使用测量探针的固定周期 ISR。RV32 trap 入口在任务栈保存整数寄存器和机器 CSR；先以 MIE 关闭的 `mret` 退出 CLIC 的活动等级，再进入公共 IRQ dispatch，避免切去另一任务后旧 CLIC 等级屏蔽同源中断。最终返回恢复原 `mcause`、`mstatus`、`mepc`。不支持 CPU1、嵌套中断或用户态。
 - **调度**：复用 `qemu-rv32-sched` 的 FIFO 场景，不在 P4 上运行 QEMU 的 RR 阶段。单独验证等待队列选择（`WAKE_ORDER=high,mid,low`），再让三个任务按 `READY_ORDER=low,mid,high` 全部就绪，最后验证 run queue 按优先级分派。调度表容量 32，服务线程与 demo 线程使用 8 KiB 栈。`runs` 是任务体入口次数（监控为采样轮数）；`run_wall_ns` 是墙钟时间（忙等任务包含被抢占的时间），不是 CPU 执行时间。`wake_latency_ns` 是软件睡眠到期至恢复的延迟，不是硬件 IRQ 响应时间；未做定时睡眠的任务显示 `N/A`。`SCHED_SWITCHES` 是全局切换快照。不同平台的主频、时钟与串口开销不同，不能用绝对值横比性能。
 
+## 性能基准（独立镜像）
+
+`P4_PROBE=rtos-perf` 测量等优先级 FIFO 主动让出后的任务交接、定时到期到任务恢复、Queue 和灰度帧差。`P4_PROBE=irq-latency` 是独立裸机镜像：在 HP CPU0 只启用 SYSTIMER TARGET0，读取比较器 deadline 到 ISR 入口内 UNIT0 latch 的差值。另用 `P4_PROBE=tick` 测周期到达间隔；三者的测量边界不能互换。复现命令与判读见 [`rtos-perf`](../../apps/arceos/rtos-perf/README.md)。
+
 ## OV5647 单帧采集（ESP-IDF）
 
 [摄像头 V1](examples/camera-v1/README.md) 是独立 ESP-IDF 示例，用于验证 MIPI-CSI 并经串口导出一张 JPEG。它不修改 ArceOS 驱动；切换固件前请先备份板上镜像。

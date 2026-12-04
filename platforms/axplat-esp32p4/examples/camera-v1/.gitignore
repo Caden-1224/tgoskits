@@ -1,0 +1,8 @@
+/build*/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+/before-camera.bin
+/serial.log
+/frame.jpg
+/__pycache__/

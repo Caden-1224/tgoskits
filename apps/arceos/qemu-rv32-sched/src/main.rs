@@ -17,6 +17,9 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "nohz-probe")]
+mod nohz_probe;
+
 use core::hint::spin_loop;
 
 use ax_std::{
@@ -57,17 +60,10 @@ const MONITOR_TICK_MS: u64 = if cfg!(feature = "esp32p4") { 40 } else { 20 };
 
 /// Round-robin peers share this RT priority; a peer with no equal-priority
 /// companion keeps the CPU, so the pair is what proves rotation.
-#[cfg(not(feature = "esp32p4"))]
 const RR_PRIORITY: u8 = 3;
-/// The scheduler expires a quantum on periodic ticks (10 ms here), so a shorter
-/// slice cannot be observed on this platform.
-#[cfg(not(feature = "esp32p4"))]
+// Use multiple ticks per quantum on P4 to leave room for XIP dispatch costs.
 const RR_QUANTUM_MS: u64 = 10;
-#[cfg(not(feature = "esp32p4"))]
-const RR_BUSY_MS: u64 = 80;
-/// Spin iterations between two slice samples. One quantum holds many samples,
-/// so a rotation shows up as a change of the sampling peer.
-#[cfg(not(feature = "esp32p4"))]
+const RR_BUSY_MS: u64 = if cfg!(feature = "esp32p4") { 160 } else { 80 };
 const RR_SAMPLE_SPINS: usize = 512;
 
 struct TaskStats {
@@ -311,7 +307,6 @@ fn spawn_worker(
 /// into maximal runs of one peer. Without quantum rotation the second peer
 /// would only run after the first one finished, so it would own zero or one
 /// slice; with rotation each peer owns several.
-#[cfg(not(feature = "esp32p4"))]
 fn round_robin_phase() {
     let samples: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let mut handles = Vec::new();
@@ -500,8 +495,18 @@ pub extern "C" fn main() {
         "monitor ticks must preempt the low worker"
     );
 
-    #[cfg(not(feature = "esp32p4"))]
-    round_robin_phase();
+    #[cfg(feature = "nohz-probe")]
+    let run_nohz_probe = matches!(option_env!("RV32_NOHZ_PROBE"), Some("1"));
+    #[cfg(not(feature = "nohz-probe"))]
+    let run_nohz_probe = false;
+
+    #[cfg(feature = "nohz-probe")]
+    if run_nohz_probe {
+        nohz_probe::run();
+    }
+    if !cfg!(feature = "esp32p4") && !run_nohz_probe {
+        round_robin_phase();
+    }
 
     let metrics = qperf_runtime_scheduler_metrics_snapshot();
     println!(

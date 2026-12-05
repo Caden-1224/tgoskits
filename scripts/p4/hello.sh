@@ -10,6 +10,8 @@ triplet_base=riscv32imac-unknown-none-elf
 mode=${1:-}
 port=${2:-}
 probe=${P4_PROBE:-hello}
+nohz_probe=${RV32_NOHZ_PROBE:-0}
+features=${FEATURES:-}
 
 fail() { echo "$*" >&2; exit 1; }
 
@@ -24,6 +26,15 @@ case $probe in
     *) fail 'P4_PROBE must be hello, clic, tick, sched, irq-latency, rtos-perf or model' ;;
 esac
 example="p4-$probe"
+case $nohz_probe in
+    0) ;;
+    1)
+        [[ $probe == sched ]] || fail 'RV32_NOHZ_PROBE=1 requires P4_PROBE=sched'
+        features="${features:+$features,}nohz-probe"
+        example+=-nohz
+        ;;
+    *) fail 'RV32_NOHZ_PROBE must be 0 or 1' ;;
+esac
 
 build() {
     local profile=$1
@@ -51,7 +62,8 @@ build_direct() {
         # Reuse the board recipe and give each linked image a separate map.
         local map_flag="-Clink-arg=-Map=target/p4/arceos/$example.map"
         CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS="${CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS:+$CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS }$map_flag" \
-            CARGO_TARGET_DIR="$target_dir" cargo xtask arceos build --preset qemu-riscv32 \
+            RV32_NOHZ_PROBE="$nohz_probe" FEATURES="$features" CARGO_TARGET_DIR="$target_dir" \
+            cargo xtask arceos build --preset qemu-riscv32 \
             --package "$package" --config os/arceos/configs/esp32p4.toml
         elf="$target_dir/$triplet_base/release/$package"
         image="$target_dir/$example.bin"
@@ -144,6 +156,7 @@ case $mode in
         trap 'rm -f -- "$log"' EXIT
         status=0
         seconds=15
+        if [[ $nohz_probe == 1 ]]; then seconds=60; fi
         if [[ $probe == rtos-perf ]]; then seconds=75; fi
         if [[ $probe == model ]]; then seconds=30; fi
         timeout --kill-after=5s -s INT "$seconds" "$espflash" monitor --chip esp32p4 --port "$port" \
@@ -207,6 +220,12 @@ case $mode in
                 fail 'Expected ROM direct boot for model probe'
         fi
         if [[ $probe == sched ]]; then
+            if [[ $nohz_probe == 1 ]]; then
+                [[ $(grep -Fxc 'RV32_NOHZ_OK' <<< "$output") == 1 ]] || fail 'NOHZ behavior check failed or probe was not selected'
+                [[ $(grep -Fxc 'RV32_NOHZ_LATENCY_OK' <<< "$output") == 1 ]] || fail 'NOHZ latency check failed'
+            else
+                ! grep -q '^RV32_NOHZ_START ' <<< "$output" || fail 'Expected the ordinary scheduler image, not the NOHZ probe'
+            fi
             grep -Fxq 'WAIT_ORDER=low,mid,high' <<< "$output" &&
                 grep -Fxq 'WAKE_ORDER=high,mid,low' <<< "$output" &&
                 grep -Fxq 'READY_ORDER=low,mid,high' <<< "$output" &&

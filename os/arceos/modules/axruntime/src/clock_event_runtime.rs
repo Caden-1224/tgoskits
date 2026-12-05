@@ -11,13 +11,23 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use ax_task::thread::{ThreadId, current::current_thread_id};
 
 static PERIODIC_TICKS: AtomicU64 = AtomicU64::new(0);
-const COUNT_PERIODIC_TICKS: bool =
-    crate::build_info::NOHZ_FULL_MASK != 0 || cfg!(feature = "scheduler-tick-pause");
+const COUNT_PERIODIC_TICKS: bool = crate::build_info::NOHZ_FULL_MASK != 0
+    || cfg!(any(
+        feature = "scheduler-tick-pause",
+        feature = "idle-clockevent-probe"
+    ));
 
-/// Returns the system-wide periodic tick count when tick suppression is enabled.
+/// Returns the system-wide periodic tick count when tick diagnostics are enabled.
 pub fn periodic_scheduler_tick_count() -> Option<u64> {
     COUNT_PERIODIC_TICKS.then(|| PERIODIC_TICKS.load(Ordering::Relaxed))
 }
+
+#[cfg(feature = "idle-clockevent-probe")]
+mod idle_probe;
+#[cfg(feature = "idle-clockevent-probe")]
+pub use idle_probe::{IdleClockEventSample, idle_clockevent_sample};
+#[cfg(feature = "idle-clockevent-probe")]
+pub(crate) use idle_probe::{begin_idle_wait, finish_idle_wait};
 
 pub(crate) fn monotonic_now() -> ax_task::time::MonotonicInstant {
     ax_task::time::MonotonicInstant::from_nanos(ax_hal::time::monotonic_time_nanos())

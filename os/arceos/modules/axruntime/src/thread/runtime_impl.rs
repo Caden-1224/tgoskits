@@ -450,6 +450,8 @@ impl_task_runtime! {
             #[cfg(feature = "fault-injection")]
             assert!(!injected_probe || !super::creation_probe::idle_probe_pending(),
                 "idle must recheck pending owner probe before WFI");
+            #[cfg(feature = "idle-clockevent-probe")]
+            let idle_sample = crate::clock_event_runtime::begin_idle_wait();
             ax_cpu::interrupt::wait_for_irqs_disabled();
 
             // A non-scheduling interrupt may leave the CPU in the idle loop,
@@ -457,6 +459,8 @@ impl_task_runtime! {
             // Work that makes the idle thread yield restarts the tick before
             // the scheduler can select a non-idle thread.
             let irq_guard = crate::task::sync::IrqSaveGuard::new();
+            #[cfg(feature = "idle-clockevent-probe")]
+            crate::clock_event_runtime::finish_idle_wait(idle_sample);
             now = crate::clock_event_runtime::monotonic_now();
             needs_reschedule = ax_task::runtime::cpu::current_cpu_needs_resched()
                 .expect("idle wake requires an initialized current CPU");

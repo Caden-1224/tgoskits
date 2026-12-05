@@ -3,6 +3,7 @@
 #
 # FIFO spawn gate: with no timer IRQ, a higher-priority child must run before
 # the creator's first observation after spawn; an equal-priority child must not.
+# Set RV32_NOHZ_PROBE=1 to also check absolute idle wakes and their latency.
 #
 # Ticket-15 gate: three FIFO workers (priority 10/5/1) must run high -> mid ->
 # low, high and mid must preempt the busy low worker, and every task must
@@ -23,13 +24,25 @@ cd "$repo_root"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
-QEMU_RV32_FIFO_SPAWN_PROBE=1 timeout "${QEMU_TIMEOUT:-60}" cargo xtask arceos qemu --package qemu-rv32-sched \
+nohz_probe=${RV32_NOHZ_PROBE:-0}
+features=${FEATURES:-}
+case $nohz_probe in
+    0) ;;
+    1) features="${features:+$features,}nohz-probe" ;;
+    *) echo 'RV32_NOHZ_PROBE must be 0 or 1' >&2; exit 1 ;;
+esac
+QEMU_RV32_FIFO_SPAWN_PROBE=1 RV32_NOHZ_PROBE="$nohz_probe" FEATURES="$features" timeout "${QEMU_TIMEOUT:-60}" \
+    cargo xtask arceos qemu --package qemu-rv32-sched \
     --preset qemu-riscv32 --config apps/arceos/qemu-rv32-sched/fifo-spawn-probe.toml | tee "$log"
 
 grep -q 'arch = riscv32' "$log"
 grep -q 'platform = qemu-riscv32' "$log"
 grep -q 'QEMU_RV32_SCHED_OK' "$log"
 grep -qE '^FIFO_SPAWN_OK[[:space:]]*$' "$log"
+if [[ $nohz_probe == 1 ]]; then
+    grep -qE '^RV32_NOHZ_OK[[:space:]]*$' "$log" || { echo 'NOHZ behavior check failed' >&2; exit 1; }
+    grep -qE '^RV32_NOHZ_LATENCY_OK[[:space:]]*$' "$log" || { echo 'NOHZ latency check failed' >&2; exit 1; }
+fi
 grep -q 'RUN task=high priority=10' "$log"
 grep -q 'RUN task=mid priority=5' "$log"
 grep -q 'RUN task=low priority=1' "$log"

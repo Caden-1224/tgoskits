@@ -467,7 +467,7 @@ impl LocalClockEvent {
         self.scheduler_deadline
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "idle-clockevent-probe"))]
     pub(crate) const fn armed_deadline(&self) -> Option<ClockDeadline> {
         self.armed_deadline
     }

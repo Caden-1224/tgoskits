@@ -30,11 +30,18 @@ pub fn sleep(duration: Duration) {
 /// Sleeps until an absolute deadline measured against the monotonic clock.
 #[track_caller]
 pub fn sleep_until(deadline: MonotonicDeadline) {
-    let queue = WaitQueue::new();
+    // No producer can notify this sleep's private queue. Park directly on the
+    // task-owned timer instead of allocating and removing an unreachable waiter.
     while !task_runtime::monotonic_now().reached(deadline) {
-        queue
-            .wait_once(Some(deadline))
+        let park = crate::thread::current::begin_current_park()
             .expect("timed sleep must satisfy scheduler invariants");
+        if let CurrentParkStart::Prepared(mut park) = park {
+            if let Err(error) = park.arm_deadline(deadline) {
+                park.cancel().expect("failed to cancel timed sleep");
+                panic!("failed to arm timed sleep: {error}");
+            }
+            park.commit().expect("failed to commit timed sleep");
+        }
     }
 }
 

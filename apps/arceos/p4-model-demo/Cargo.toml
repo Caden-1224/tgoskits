@@ -1,0 +1,23 @@
+[package]
+name = "p4-model-demo"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+default = ["arceos-bare"]
+arceos-bare = ["dep:ax-std", "ax-std/arceos-bare"]
+esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
+
+[[package.metadata.clippy.configurations]]
+name = "qemu-riscv32"
+target = "riscv32imac-unknown-none-elf"
+
+[[package.metadata.clippy.configurations]]
+name = "esp32p4"
+features = ["esp32p4"]
+target = "riscv32imac-unknown-none-elf"
+
+[dependencies]
+ax-alloc = { workspace = true }
+ax-std = { workspace = true, optional = true, default-features = false }

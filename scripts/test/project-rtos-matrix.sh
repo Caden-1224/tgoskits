@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# One-click regression for the RTOS project's four verification layers.
+# One-click regression for the RTOS project's verification layers.
 #
-#   host  ax-task host suite + ax-runtime host suite
+#   host  ax-task host suite + ax-runtime host suite + text-intent-model tests
+#   build compile the ESP32-P4 model demo for riscv32imac (no hardware)
 #   loom  ax-task inline loom models + queue ISR loom model
 #   qemu  every QEMU RV32 bare-metal and ArceOS check
 #   p4    build, flash and observe the requested ESP32-P4 probes (hardware)
 #
 # Usage:
 #   scripts/test/project-rtos-matrix.sh                 # host + loom + qemu
-#   scripts/test/project-rtos-matrix.sh host loom       # selected layers
+#   scripts/test/project-rtos-matrix.sh host build loom # selected layers
 #   P4_PORT=COM5 scripts/test/project-rtos-matrix.sh p4 # real board
 #   P4_PORT=COM5 P4_PROBES="sched" scripts/test/project-rtos-matrix.sh all
 #
@@ -29,9 +30,10 @@ cd "$root"
 
 usage() {
     cat >&2 <<'EOF'
-Usage: scripts/test/project-rtos-matrix.sh [host|loom|qemu|p4|all]...
+Usage: scripts/test/project-rtos-matrix.sh [host|build|loom|qemu|p4|all]...
 
-  host  host-test semantics (ax-task suite + ax-runtime host suite)
+  host  host-test semantics (ax-task suite + ax-runtime host suite + model tests)
+  build compile the ESP32-P4 model demo for riscv32imac (no hardware)
   loom  loom protocol models (ax-task lib filter + queue_isr_loom)
   qemu  QEMU RV32 boot, trap, context-switch and ArceOS checks
   p4    P4 board probes; requires P4_PORT (for example P4_PORT=COM5)
@@ -49,6 +51,14 @@ run_host() {
     "$root/scripts/test/ax-task-host-suite.sh"
     echo "==> host layer: ax-runtime host suite"
     cargo test -p ax-runtime --features host-test
+    echo "==> host layer: text intent model golden tests"
+    python3 -m unittest discover -s tools/text-intent-model/tests -t tools/text-intent-model
+}
+
+run_build() {
+    echo "==> build layer: ESP32-P4 model demo"
+    cargo xtask arceos build --preset qemu-riscv32 --package p4-model-demo \
+        --config os/arceos/configs/esp32p4.toml
 }
 
 run_loom() {
@@ -77,6 +87,7 @@ run_p4() {
 
 run_all() {
     run_host
+    run_build
     run_loom
     run_qemu
     if [[ -n ${P4_PORT:-} ]]; then
@@ -90,6 +101,7 @@ run_all() {
 for layer in "$@"; do
     case "$layer" in
         host) run_host ;;
+        build) run_build ;;
         loom) run_loom ;;
         qemu) run_qemu ;;
         p4) run_p4 ;;

@@ -17,6 +17,9 @@ python3 tools/text-intent-model/reference.py "今天天气怎么样"
 # 用已提交模型复查全部 golden 向量
 python3 tools/text-intent-model/reference.py --check-golden
 
+# 重新生成 P4 板端固定向量包（改动模型/golden 后必须执行）
+python3 tools/text-intent-model/export_board.py
+
 # 测试：整数管线一致性、资源上限、留出集指标、可复现导出
 python3 -m unittest discover -s tools/text-intent-model/tests -t tools/text-intent-model -v
 ```
@@ -52,5 +55,6 @@ SHA-256 与已提交的 `training_report.json` 不同，默认拒绝覆盖；确
 | `intent_model.py` | 归一化、哈希、训练、量化、整数推理、二进制编解码。 |
 | `train.py` | 可复现导出入口。 |
 | `reference.py` | 单句分类或 golden 复查 CLI。 |
+| `export_board.py` | 生成 P4 板端 `BGV1` 固定向量包。 |
 | `data/train.jsonl`、`data/holdout.jsonl` | 意图标注句子。 |
-| `tests/test_model.py` | Unittest 门禁。 |
+| `tests/test_model.py` | Unittest 门禁（15 项，含板端向量包一致性）。 |

@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from export_board import HEADER, MAGIC, VERSION, pack
 from intent_model import (
     CLASSES,
     FEATURES,
@@ -138,6 +140,43 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(self.report["weights_bytes"], len(self.payload))
         self.assertEqual(hashlib.sha256(self.payload).hexdigest(), self.report["sha256"])
         self.assertEqual(len(self.report["sha256"]), 64)
+
+    def test_board_vectors_match_host_golden(self) -> None:
+        packed = pack(self.payload, self.golden)
+        committed = (MODEL_DIR / "board_vectors.bin").read_bytes()
+        self.assertEqual(packed, committed)
+        fields = HEADER.unpack_from(committed)
+        self.assertEqual(fields[0], MAGIC)
+        self.assertEqual(fields[1], VERSION)
+        self.assertEqual(fields[2], self.model.features)
+        self.assertEqual(fields[3], self.model.max_n)
+        self.assertEqual(fields[4], len(self.model.classes))
+        self.assertEqual(fields[5], len(self.golden["vectors"]))
+        self.assertEqual(fields[6], fnv1a32(self.payload))
+        self.assertEqual(fields[7], self.model.unknown_margin)
+        self.assertEqual(
+            fields[8],
+            int.from_bytes(struct.pack("<f", self.model.scale), "little"),
+        )
+        offset = HEADER.size
+        for vector in self.golden["vectors"]:
+            text_len = int.from_bytes(committed[offset : offset + 2], "little")
+            offset += 2
+            text = committed[offset : offset + text_len].decode("utf-8")
+            offset += text_len
+            self.assertEqual(text, vector["text"])
+            expected = committed[offset]
+            offset += 1
+            scores = [
+                int.from_bytes(
+                    committed[offset + 4 * i : offset + 4 * i + 4], "little", signed=True
+                )
+                for i in range(len(CLASSES))
+            ]
+            offset += 4 * len(CLASSES)
+            want = 3 if vector["expected"] == "unknown" else CLASSES.index(vector["expected"])
+            self.assertEqual((expected, scores), (want, vector["scores"]), text)
+        self.assertEqual(offset, len(committed))
 
     def test_export_is_deterministic(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

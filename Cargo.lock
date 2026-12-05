@@ -5934,6 +5934,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "p4-model-demo"
+version = "0.1.0"
+dependencies = [
+ "ax-alloc",
+ "ax-std",
+]
+
+[[package]]
 name = "page-table-generic"
 version = "0.9.1"
 dependencies = [

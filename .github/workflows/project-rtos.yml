@@ -1,11 +1,12 @@
 name: Project RTOS Matrix
 
 # Host, loom and QEMU RV32 layers for the RTOS project. The host layer runs the
-# ax-task host suite (all inline loom models + queue_isr_loom) and the ax-runtime
-# host suite, so the separate focused `loom` layer is local-only to avoid
-# executing the same models twice. The P4 layer needs a physical board and a
-# serial port and stays local as well. The matrix document lives in the local
-# project workspace (`project/`), which is intentionally not committed.
+# ax-task host suite (all inline loom models + queue_isr_loom), the ax-runtime
+# host suite and the text-intent-model golden tests, so the separate focused
+# `loom` layer is local-only to avoid executing the same models twice. The P4
+# layer needs a physical board and a serial port and stays local as well. The
+# matrix document lives in the local project workspace (`project/`), which is
+# intentionally not committed.
 
 on:
   push:
@@ -29,6 +30,8 @@ on:
       - "apps/arceos/qemu-rv32-*/**"
       - "apps/arceos/rt-sched-demo/**"
       - "apps/arceos/sched-policy-demo/**"
+      - "apps/arceos/p4-model-demo/**"
+      - "tools/text-intent-model/**"
       - "os/arceos/configs/qemu/qemu-riscv32.toml"
       - "scripts/targets/bare/riscv32*"
       - "scripts/riscv32/**"
@@ -53,6 +56,8 @@ on:
       - "apps/arceos/qemu-rv32-*/**"
       - "apps/arceos/rt-sched-demo/**"
       - "apps/arceos/sched-policy-demo/**"
+      - "apps/arceos/p4-model-demo/**"
+      - "tools/text-intent-model/**"
       - "os/arceos/configs/qemu/qemu-riscv32.toml"
       - "scripts/targets/bare/riscv32*"
       - "scripts/riscv32/**"
@@ -103,6 +108,9 @@ jobs:
 
       - name: Host layer
         run: ./scripts/test/project-rtos-matrix.sh host
+
+      - name: P4 model build layer
+        run: ./scripts/test/project-rtos-matrix.sh build
 
       - name: QEMU RV32 layer
         run: ./scripts/test/project-rtos-matrix.sh qemu

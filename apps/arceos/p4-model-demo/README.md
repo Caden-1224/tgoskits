@@ -1,0 +1,95 @@
+# P4 固定输入文本意图推理（票 30）
+
+本应用在现有 ESP32-P4 ArceOS 镜像里跑一次完整的板端整数推理，用票 29 导出的
+int8 模型逐条比对固定 golden 向量，再在低优先级任务里连续推理，同时观察高优先
+级周期任务是否被拖慢。它不改动 `apps/arceos/qemu-rv32-sched` 的调度示例。
+
+## 构建与运行
+
+```bash
+export ESPFLASH=/mnt/c/Users/Caden/.local/bin/espflash.exe
+export LD_LIBRARY_PATH=/home/caden/.local/opt/libclang-14/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
+
+# 先复跑调度基线，确认当前板子仍输出 P4_SCHED_OK
+P4_PROBE=sched scripts/p4/hello.sh build
+P4_PROBE=sched scripts/p4/hello.sh flash COM5
+P4_PROBE=sched scripts/p4/hello.sh check COM5
+
+# 再构建、烧录并检查模型 demo
+P4_PROBE=model scripts/p4/hello.sh build
+P4_PROBE=model scripts/p4/hello.sh flash COM5
+P4_PROBE=model scripts/p4/hello.sh check COM5
+```
+
+`check` 只在串口出现且仅出现一次 `P4_MODEL_OK`、72/72 向量一致、100 次推理计时、两阶段各 100 个唤醒样本、超期 0 次、堆可用量不变、且没有 panic/断言失败时返回 0。
+完整的验收日志在 `project/evidence/m8/model/p4/`（`project/` 不提交）。
+
+## 板端数据流
+
+1. `include_bytes!("../model/intent_model.bin")` 把 3102 B 模型放进 Flash XIP
+   rodata；`include_bytes!("../model/board_vectors.bin")` 放入 3195 B 板端
+   golden。两者都不在推理时分配或解析文件。
+2. `Model::parse` 校验 `ITM1`、版本、特征数、类别数、最大 n、载荷长度，并把
+   权重按原始字节解释为 `i8`，不依赖浮点。
+3. `WorkBuffer` 是 `.bss` 中的 668 B 固定缓冲（128 个 `char`，即 128 个 Unicode 标量、1024 位特征位图、
+   13 B n-gram 暂存、3 个 int32 分数），推理热路径不做堆分配。
+4. 归一化、FNV-1a n-gram、整数点积与主机侧
+   `tools/text-intent-model/intent_model.py` 完全一致；主机与板端共用同一份
+   golden。
+5. 主任务先逐条比对 72 条向量，再启动计时和调度实验。
+
+## 板端 golden 格式
+
+`board_vectors.bin` 由 `python3 tools/text-intent-model/export_board.py` 生成，
+小端：
+
+| 偏移 | 类型 | 含义 |
+|---|---|---|
+| 0 | `u8[4]` | `BGV1` |
+| 4 | `u16` | 版本 1 |
+| 6 | `u16` | 特征数 1024 |
+| 8 | `u8` | 最大 n=3 |
+| 9 | `u8` | 类别数 3 |
+| 10 | `u16` | 向量数 72 |
+| 12 | `u32` | 模型载荷 FNV-1a |
+| 16 | `i32` | `unknown_margin` |
+| 20 | `u32` | f32 scale 的位模式 |
+| 24 | 变长 | 每条：`u16` UTF-8 长度、句子、`u8` 期望类别（unknown=3）、3×`i32` 分数 |
+
+## 实测（`project/evidence/m8/model/p4/model.log`）
+
+- 72/72 条固定向量类别与整数分数逐位一致，打印 `MODEL_PARITY ... failed=0`。
+- 8 次预热后的 100 次单次推理：p50 ≈ 0.206 ms，p95 ≈ 0.789 ms，最大
+  ≈ 0.798 ms。p50 取排序后第 49/50 个值的平均；计时窗口从 `infer()` 调用前到 `elapsed()` 返回，不含 UART 输出，
+  主任务此时阻塞在等待队列上，不再以高优先级轮询，栈采样也不在计时路径中。
+- 10 ms 周期高优先级任务，阈值 15 ms：空闲阶段和持续推理阶段各预热 5 次后
+  各统计 100 次唤醒。本次空闲最大 13.1 ms、超期 0；持续推理最大 4.3 ms、
+  超期 0。`preempted_during_inference=96` 统计的是高优先级任务在 `infer()`
+  执行窗口内唤醒的次数；单核 FIFO 下这必然发生抢占，但它不是内核抢占计数器。
+- 模型 3102 B、板端 golden 3195 B 位于 Flash；
+  工作缓冲 668 B；推理任务 8 KB 栈。两任务都存活时堆最小余量 27428 B；
+  任务退出后堆剩余 27780 B、已用 95100 B。
+  100 次计时调用前后可用堆均为 38404 B，持续推理阶段前后均为 27428 B，
+  热路径没有分配。
+- 栈水位用 `sp` 采样：推理任务观测下界 96 B（入口 SP 减最小 SP），周期任务
+  为 0（没有更深调用）。平台没有暴露任务栈边界/水位 API，因此这是采样
+  下界，不是完整的栈回溯或涂色水位；README 和证据均按“下界”表述。
+
+## 票 31 快照
+
+`SCHED_SNAPSHOT` 是 `#[repr(C)]` 静态结构，字段为固定大小的原子量：两阶段样本数、
+最大唤醒延迟、超期数，以及推理窗口内的高优先级唤醒数。实验任务退出后静态量
+仍在，票 31 的 UART `probe` worker 可直接读取，不需要重跑推理或解析串口文本。
+
+## 资源与限制
+
+- 权重 3102 B ≤ 16 KiB；工作缓冲 668 B ≤ 4 KiB；无 PSRAM、无摄像头、无厂商
+  AI/DSP、无新框架。
+- 板端 golden 与模型 FNV 绑定，换模型必须同时重跑
+  `python3 tools/text-intent-model/export_board.py`，否则启动即
+  `P4_MODEL_FAILED golden_*`。
+- 计时只统计推理调用本身，UART 打印都在计时窗口之外；主任务用
+  `PriorityWaitQueue` 等待计时完成，不参与轮询；时间源为
+  `ax_monotonic_time()`（16 MHz，62.5 ns/tick）。
+- 本票不做串口命令解析；`probe <句子>`、128 字节行缓冲和 `NO_DATA` 在票 31
+  实现。

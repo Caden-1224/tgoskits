@@ -9,6 +9,7 @@
 |---|---|
 | `intent_model.bin` | 目标侧载荷：int8 权重、int32 偏置，纯整数推理，3102 B。 |
 | `intent_model.json` | 与 `.bin` 逐位一致的可审阅形式（由二进制回读生成，目标侧不加载）。 |
+| `board_vectors.bin` | 票 30 板端固定向量包（`BGV1`），由 `export_board.py` 从 `.bin` 和 golden 生成（3195 B、72 条）；P4 逐条比对。 |
 | `golden_vectors.json` | 固定句子、`kind`（holdout / semantic_edge / parity）、期望整数判定和 int32 分数，并记录模型 SHA-256。P4 必须逐条逐位一致才能打印 `P4_MODEL_OK`。 |
 | `training_report.json` | 种子、超参数、留出集指标、体积与工作缓冲预算、SHA-256。 |
 
@@ -110,8 +111,11 @@ fnv1a32(b"abc") = 0x1a47e90b（440920331）
 | 项目 | 值 | 票面限制 |
 |---|---:|---:|
 | 权重载荷 | 3102 B | 16 KiB |
-| 工作缓冲上界（128 字符行） | 665 B | 4 KiB |
+| 工作缓冲上界（128 个 Unicode 标量） | 665 B（P4 实际 `size_of::<WorkBuffer>()` = 668 B） | 4 KiB |
 | 工作缓冲组成 | 128 × 4 B 字符 + 128 B 特征位图 + 13 B n-gram 临时空间 + 12 B 分数 | — |
 | 训练/留出/固定边界句见到的最大活动特征数 | 93 | — |
+
+模型侧上限按 Unicode 标量计（`[char; 128]`）。票 31 的串口行缓冲按 128 **字节**
+UTF-8 计，比模型上限更严格：任何能进入 `probe` 的句子都不会超过 128 个标量。
 
 权重放在 Flash XIP 只读段。工作缓冲和行缓冲定长，热路径无分配、无浮点。

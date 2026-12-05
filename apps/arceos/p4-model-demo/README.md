@@ -1,4 +1,4 @@
-# P4 固定输入文本意图推理（票 30）
+# P4 文本意图推理与串口调度探针（票 30–31）
 
 本应用在现有 ESP32-P4 ArceOS 镜像里跑一次完整的板端整数推理，用票 29 导出的
 int8 模型逐条比对固定 golden 向量，再在低优先级任务里连续推理，同时观察高优先
@@ -79,7 +79,42 @@ P4_PROBE=model scripts/p4/hello.sh check COM5
 
 `SCHED_SNAPSHOT` 是 `#[repr(C)]` 静态结构，字段为固定大小的原子量：两阶段样本数、
 最大唤醒延迟、超期数，以及推理窗口内的高优先级唤醒数。实验任务退出后静态量
-仍在，票 31 的 UART `probe` worker 可直接读取，不需要重跑推理或解析串口文本。
+仍在，UART `probe` 直接从快照读取已有指标，不会重新运行采样实验或解析串口文本。
+
+## 串口交互
+
+连接 ESP32-P4 的 UART0（本板为 COM5，115200 8N1，无流控），用 UTF-8 终端，
+发送换行设为 LF 或 CRLF。关闭占用 COM5 的其他程序，复位板子，等到
+`P4_UART_READY`。只验证交互可以马上开始；要采集空闲对照，先等
+`UART_SCHED mode=idle` 再发送。这两个标记不替代 `P4_MODEL_OK`。
+
+依次整行粘贴以下命令，每条等回复后再发下一条：
+
+```text
+help
+probe 任务醒来比计划最迟晚了多长时间
+probe 跑模型的中途有高优先级任务抢了处理器吗
+probe 能帮我订明天的电影票吗
+```
+
+- 已知意图返回 `OK intent=wake` 或 `OK intent=preempt`、三个整数分数及对应的
+  `SCHED_SNAPSHOT` 指标；有意图但没有快照样本返回 `NO_DATA`；无关句子返回
+  `unknown`。分数顺序是 `wake,preempt,other`，可用
+  `python3 tools/text-intent-model/reference.py '<短句>'` 核对。
+- 行长上限 128 字节，含 `probe ` 前缀、不含换行。空行、空问题、非法 UTF-8、
+  未知命令和超长行返回 `ERR`。超长行丢弃到 LF；下一条可正常输入。不支持连续
+  流式请求。
+- UART 任务只轮询已有的 RX FIFO 字节，空闲时睡眠；推理在任务上下文运行。`reply_us`
+  从读完含 LF 的 FIFO 批次到首个回复字节写入 TX FIFO，不含 LF 被轮询发现前的
+  等待，也不含整条回复在串口线路上的传输时间。
+- `UART_SCHED` 使用 10 ms 周期、15 ms 门槛。各窗口跳过前 5 次计入该窗口的唤醒，
+  再统计 100 次。空闲窗口只统计首条输入前的唤醒；请求窗口只统计处理 `probe`
+  时的唤醒，不计入等待半行、`help` 或坏行，并另报其中发生在 `infer()` 内的
+  `inference_wakes`。窗口可能要连续多条请求才填满。
+
+在 Windows PowerShell 运行 `scripts/p4/model-uart-check.ps1 -Port COM5` 可自动核对
+分数、启动快照、128 字节边界、异常恢复及调度门槛。原始实板证据（包括超期记录）
+保存在 `project/evidence/m8/model/uart/`，该目录不提交。
 
 ## 资源与限制
 
@@ -88,8 +123,6 @@ P4_PROBE=model scripts/p4/hello.sh check COM5
 - 板端 golden 与模型 FNV 绑定，换模型必须同时重跑
   `python3 tools/text-intent-model/export_board.py`，否则启动即
   `P4_MODEL_FAILED golden_*`。
-- 计时只统计推理调用本身，UART 打印都在计时窗口之外；主任务用
+- 固定输入实验的单次推理计时不含 UART 输出；主任务用
   `PriorityWaitQueue` 等待计时完成，不参与轮询；时间源为
   `ax_monotonic_time()`（16 MHz，62.5 ns/tick）。
-- 本票不做串口命令解析；`probe <句子>`、128 字节行缓冲和 `NO_DATA` 在票 31
-  实现。

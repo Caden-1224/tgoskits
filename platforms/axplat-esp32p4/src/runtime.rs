@@ -134,8 +134,9 @@ impl ConsoleIf for ConsoleIfImpl {
         crate::write_bytes(bytes);
     }
 
-    fn read_bytes(_bytes: &mut [u8]) -> usize {
-        0
+    fn read_bytes(bytes: &mut [u8]) -> usize {
+        // Keep the FIFO count and bounded drain indivisible on HP CPU0.
+        with_irqs_masked(|| crate::read_bytes(bytes))
     }
 
     fn device_id() -> ConsoleDeviceIdResult {

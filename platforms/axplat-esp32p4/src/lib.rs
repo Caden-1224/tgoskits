@@ -63,6 +63,18 @@ pub fn write_bytes(bytes: &[u8]) {
     }
 }
 
+/// Drain only bytes already present in the polling UART0 RX FIFO.
+/// The caller masks interrupts on HP CPU0 across the count and drain.
+#[cfg(feature = "arceos")]
+fn read_bytes(bytes: &mut [u8]) -> usize {
+    // ESP-IDF P4 UART_STATUS.RXFIFO_CNT [7:0], UART_FIFO.RXFIFO_RD_BYTE [7:0].
+    let count = bytes.len().min((read_reg(UART_STATUS) & 0xff) as usize);
+    for byte in &mut bytes[..count] {
+        *byte = read_reg(UART0) as u8;
+    }
+    count
+}
+
 /// Stop the watchdogs inherited from boot and verify the new state.
 ///
 /// # Safety

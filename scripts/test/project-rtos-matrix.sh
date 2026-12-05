@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-click regression for the RTOS project's verification layers.
 #
-#   host  ax-task host suite + ax-runtime host suite + text-intent-model tests
+#   host  ax-task / ax-runtime host suites, text model and UART parser tests
 #   build compile the ESP32-P4 model demo for riscv32imac (no hardware)
 #   loom  ax-task inline loom models + queue ISR loom model
 #   qemu  every QEMU RV32 bare-metal and ArceOS check
@@ -32,7 +32,7 @@ usage() {
     cat >&2 <<'EOF'
 Usage: scripts/test/project-rtos-matrix.sh [host|build|loom|qemu|p4|all]...
 
-  host  host-test semantics (ax-task suite + ax-runtime host suite + model tests)
+  host  host-test semantics (ax-task, ax-runtime, text model, P4 UART parser)
   build compile the ESP32-P4 model demo for riscv32imac (no hardware)
   loom  loom protocol models (ax-task lib filter + queue_isr_loom)
   qemu  QEMU RV32 boot, trap, context-switch and ArceOS checks
@@ -53,6 +53,15 @@ run_host() {
     cargo test -p ax-runtime --features host-test
     echo "==> host layer: text intent model golden tests"
     python3 -m unittest discover -s tools/text-intent-model/tests -t tools/text-intent-model
+    (
+        echo "==> host layer: P4 UART line protocol tests"
+        local tmp
+        tmp=$(mktemp -d)
+        trap 'rm -rf -- "$tmp"' EXIT
+        # The bare-metal app has no host Cargo test harness; compile only its pure parser.
+        rustc --edition=2024 --test apps/arceos/p4-model-demo/src/line.rs -o "$tmp/line-test"
+        "$tmp/line-test"
+    )
 }
 
 run_build() {

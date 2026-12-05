@@ -1,17 +1,12 @@
-//! Fixed-input INT8 text-intent inference on the ESP32-P4 HP core.
-//!
-//! The model and its golden vectors are linked into the ArceOS image and run
-//! entirely on the target.  A low-priority task performs the integer inference;
-//! a high-priority periodic task measures wake latency while the low task is
-//! idle and while it is continuously inferring.  `P4_MODEL_OK` is printed only
-//! after every vector matches the host result and the scheduling snapshot
-//! contains a real preemption during inference.
-//!
-//! This app is the ticket-30 reference for ticket 31, which adds the UART
-//! `probe` command and reuses the same model/work buffer.
+//! Fixed-input INT8 checks, then an interactive UART intent probe.
 
 #![no_std]
 #![no_main]
+
+#[cfg(feature = "esp32p4")]
+mod line;
+#[cfg(feature = "esp32p4")]
+mod uart;
 
 use core::{cell::UnsafeCell, hint::spin_loop};
 
@@ -969,5 +964,14 @@ pub extern "C" fn main() {
              busy_error={} heap={heap_ok} latency={latency_ok}",
             shared.busy_error.load(Ordering::Acquire)
         );
+    }
+
+    #[cfg(feature = "esp32p4")]
+    {
+        // Keep the console available to diagnose failed scheduling checks as well.
+        drop(shared);
+        // SAFETY: both experiment tasks have joined; UART is now the sole borrower.
+        let buffer = unsafe { &mut *WORK.as_mut_ptr() };
+        uart::serve(&model, buffer);
     }
 }

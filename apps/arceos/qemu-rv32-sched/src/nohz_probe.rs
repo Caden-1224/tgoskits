@@ -27,6 +27,8 @@ pub(super) fn run() {
         "RV32_NOHZ_START target={TARGET} samples={SAMPLE_COUNT} sleep_ns={SLEEP_NS} \
          p99_limit_ns={P99_LIMIT_NS} sample_limit_ns={SAMPLE_LIMIT_NS}"
     );
+    // Give deferred work from the preceding FIFO phase time to drain on both targets.
+    thread::sleep(Duration::from_millis(200));
     let mut lateness_ns = Vec::with_capacity(SAMPLE_COUNT);
     for sample in 1..=SAMPLE_COUNT {
         // Begin just after a tick so entry into idle doesn't race a periodic deadline.

@@ -1,0 +1,78 @@
+{
+ "model_version": 1,
+ "seed": 20261205,
+ "epochs": 800,
+ "learning_rate": 0.5,
+ "l2": 0.0001,
+ "python_version": "3.10.12",
+ "platform": "Linux-6.6.36.6-microsoft-standard-WSL2+-x86_64-with-glibc2.35",
+ "train_rows": 124,
+ "holdout_rows": 67,
+ "features": 1024,
+ "max_n": 3,
+ "classes": [
+  "wake",
+  "preempt",
+  "other"
+ ],
+ "quantization_scale": 33.73311233520508,
+ "unknown_margin": 45,
+ "calibration_margins": [
+  36,
+  42,
+  33
+ ],
+ "min_known_margin": 47,
+ "max_holdout_overlap": 0.5,
+ "train_eval": {
+  "total": 124,
+  "correct": 124,
+  "per_intent": {
+   "wake": {
+    "total": 36,
+    "correct": 36,
+    "misses": []
+   },
+   "preempt": {
+    "total": 36,
+    "correct": 36,
+    "misses": []
+   },
+   "other": {
+    "total": 52,
+    "correct": 52,
+    "misses": []
+   }
+  }
+ },
+ "holdout_eval": {
+  "total": 67,
+  "correct": 67,
+  "per_intent": {
+   "wake": {
+    "total": 20,
+    "correct": 20,
+    "misses": []
+   },
+   "preempt": {
+    "total": 20,
+    "correct": 20,
+    "misses": []
+   },
+   "other": {
+    "total": 27,
+    "correct": 27,
+    "misses": []
+   }
+  }
+ },
+ "golden_vectors": 72,
+ "golden_expected": 72,
+ "semantic_misses": [],
+ "weights_bytes": 3102,
+ "weights_limit_bytes": 16384,
+ "work_buffer_upper_bytes": 665,
+ "work_buffer_limit_bytes": 4096,
+ "max_active_features_seen": 93,
+ "sha256": "5847f4a470388b58a7609b3f3fe0acbeb30a0716a4ddd4e0f93edc6091937dd5"
+}

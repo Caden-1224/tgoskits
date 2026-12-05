@@ -1,0 +1,735 @@
+{
+ "comment": "expected is the integer-pipeline verdict; scores are int32 logits",
+ "model_sha256": "5847f4a470388b58a7609b3f3fe0acbeb30a0716a4ddd4e0f93edc6091937dd5",
+ "features": 1024,
+ "max_n": 3,
+ "classes": [
+  "wake",
+  "preempt",
+  "other"
+ ],
+ "scale": 33.73311233520508,
+ "unknown_margin": 45,
+ "vectors": [
+  {
+   "text": "CPU 被高优先级抢走了几次",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -183,
+    166,
+    15
+   ]
+  },
+  {
+   "text": "推理时插入了几个任务",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -78,
+    161,
+    -82
+   ]
+  },
+  {
+   "text": "推理时高优先级任务打断过吗",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -84,
+    260,
+    -174
+   ]
+  },
+  {
+   "text": "推理有没有被高优先级抢走 CPU",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -222,
+    345,
+    -125
+   ]
+  },
+  {
+   "text": "推理期间被换下去几次",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -227,
+    237,
+    -10
+   ]
+  },
+  {
+   "text": "推理被打断的次数是多少",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -151,
+    302,
+    -150
+   ]
+  },
+  {
+   "text": "推理被插队的计数",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -159,
+    250,
+    -89
+   ]
+  },
+  {
+   "text": "推理过程中插入过别的任务吗",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -84,
+    109,
+    -24
+   ]
+  },
+  {
+   "text": "模型推理期间抢占了多少次",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -153,
+    289,
+    -133
+   ]
+  },
+  {
+   "text": "模型有没有被人插队",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -104,
+    143,
+    -38
+   ]
+  },
+  {
+   "text": "模型计算时被高优先级任务打断过几次",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -136,
+    363,
+    -225
+   ]
+  },
+  {
+   "text": "模型跑的时候被抢过 CPU 吗",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -71,
+    125,
+    -56
+   ]
+  },
+  {
+   "text": "模型跑的时候谁插了队",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -47,
+    103,
+    -56
+   ]
+  },
+  {
+   "text": "计算期间发生过任务切换吗",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -107,
+    107,
+    1
+   ]
+  },
+  {
+   "text": "跑推理期间有没有发生抢占",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -165,
+    269,
+    -101
+   ]
+  },
+  {
+   "text": "跑模型时有没有被打断",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -145,
+    215,
+    -68
+   ]
+  },
+  {
+   "text": "高优先级任务在推理时插队了吗",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -106,
+    201,
+    -95
+   ]
+  },
+  {
+   "text": "高优先级任务打断推理的样本数",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -97,
+    257,
+    -157
+   ]
+  },
+  {
+   "text": "高优先级任务抢占模型计算的次数",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -122,
+    343,
+    -221
+   ]
+  },
+  {
+   "text": "高优先级抢跑了几回",
+   "kind": "holdout",
+   "expected": "preempt",
+   "scores": [
+    -90,
+    109,
+    -17
+   ]
+  },
+  {
+   "text": "中午去哪吃饭",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -45,
+    -95,
+    140
+   ]
+  },
+  {
+   "text": "中断次数是多少",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -96,
+    38,
+    55
+   ]
+  },
+  {
+   "text": "五减二等于多少",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -78,
+    -116,
+    194
+   ]
+  },
+  {
+   "text": "今天天气不错",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -83,
+    -71,
+    154
+   ]
+  },
+  {
+   "text": "你懂围棋吗",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -123,
+    -60,
+    185
+   ]
+  },
+  {
+   "text": "你支持中文吗",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -104,
+    -78,
+    185
+   ]
+  },
+  {
+   "text": "你的名字是什么",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -142,
+    -112,
+    251
+   ]
+  },
+  {
+   "text": "关一下灯",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -122,
+    -77,
+    199
+   ]
+  },
+  {
+   "text": "可用内存紧张吗",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -35,
+    -114,
+    151
+   ]
+  },
+  {
+   "text": "帮我买张火车票",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -14,
+    -63,
+    82
+   ]
+  },
+  {
+   "text": "帮我算一下平均分",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -57,
+    -123,
+    181
+   ]
+  },
+  {
+   "text": "怎么修改任务优先级",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    1,
+    -78,
+    73
+   ]
+  },
+  {
+   "text": "把空调打开",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -72,
+    -83,
+    155
+   ]
+  },
+  {
+   "text": "把音量调高",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    10,
+    -77,
+    65
+   ]
+  },
+  {
+   "text": "报一下当前时刻",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -76,
+    -113,
+    189
+   ]
+  },
+  {
+   "text": "摄像头能看清吗",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -85,
+    -74,
+    160
+   ]
+  },
+  {
+   "text": "播放一首歌",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -98,
+    -95,
+    191
+   ]
+  },
+  {
+   "text": "无线网密码是多少",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -105,
+    -99,
+    207
+   ]
+  },
+  {
+   "text": "明天冷吗",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -73,
+    -113,
+    186
+   ]
+  },
+  {
+   "text": "显示一下当前时间",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -58,
+    -131,
+    188
+   ]
+  },
+  {
+   "text": "查一下快递",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -131,
+    -99,
+    230
+   ]
+  },
+  {
+   "text": "现在有哪些任务在等锁",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -49,
+    -186,
+    235
+   ]
+  },
+  {
+   "text": "电量还剩多少",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -102,
+    -152,
+    255
+   ]
+  },
+  {
+   "text": "系统负载高吗",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -77,
+    -77,
+    155
+   ]
+  },
+  {
+   "text": "线程栈用了多少",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    37,
+    -138,
+    103
+   ]
+  },
+  {
+   "text": "说个有意思的事",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -49,
+    -86,
+    136
+   ]
+  },
+  {
+   "text": "队列里还有多少元素",
+   "kind": "holdout",
+   "expected": "unknown",
+   "scores": [
+    -134,
+    -92,
+    227
+   ]
+  },
+  {
+   "text": "从睡眠恢复到运行最长多久",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    165,
+    -136,
+    -21
+   ]
+  },
+  {
+   "text": "任务有没有睡过头",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    108,
+    4,
+    -111
+   ]
+  },
+  {
+   "text": "任务醒来的最大延迟有多大",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    323,
+    -127,
+    -194
+   ]
+  },
+  {
+   "text": "唤醒时间的样本数量",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    238,
+    -130,
+    -106
+   ]
+  },
+  {
+   "text": "唤醒晚了多少",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    157,
+    -151,
+    -4
+   ]
+  },
+  {
+   "text": "唤醒样本数和最大延迟",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    265,
+    -133,
+    -130
+   ]
+  },
+  {
+   "text": "定时任务最迟多久恢复",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    249,
+    -120,
+    -127
+   ]
+  },
+  {
+   "text": "定时到期到任务被调度的时间",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    182,
+    -36,
+    -144
+   ]
+  },
+  {
+   "text": "延迟最严重的一次是多少",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    84,
+    -41,
+    -45
+   ]
+  },
+  {
+   "text": "延迟超过上限的次数",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    104,
+    -61,
+    -44
+   ]
+  },
+  {
+   "text": "最坏延迟是多久",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    143,
+    -128,
+    -16
+   ]
+  },
+  {
+   "text": "最坏情况下多久才被唤醒",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    233,
+    -162,
+    -70
+   ]
+  },
+  {
+   "text": "最慢的一次唤醒用了多久",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    303,
+    -139,
+    -161
+   ]
+  },
+  {
+   "text": "最晚一次唤醒延迟记录",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    202,
+    -109,
+    -91
+   ]
+  },
+  {
+   "text": "有多少次没按时醒来",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    193,
+    -121,
+    -67
+   ]
+  },
+  {
+   "text": "超期唤醒计数",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    137,
+    -75,
+    -59
+   ]
+  },
+  {
+   "text": "超过期限才醒的次数",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    168,
+    -109,
+    -61
+   ]
+  },
+  {
+   "text": "醒得太晚的次数",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    47,
+    0,
+    -48
+   ]
+  },
+  {
+   "text": "采样到的最大延迟",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    165,
+    -126,
+    -39
+   ]
+  },
+  {
+   "text": "高优先级任务等待了多长时间",
+   "kind": "holdout",
+   "expected": "wake",
+   "scores": [
+    107,
+    13,
+    -121
+   ]
+  },
+  {
+   "text": "唤醒延迟抢占推理超时样本计数任务睡眠恢复唤醒延迟抢占推理超时样本计数任务睡眠恢复",
+   "kind": "parity",
+   "expected": "wake",
+   "scores": [
+    295,
+    152,
+    -438
+   ]
+  },
+  {
+   "text": "会议延迟了",
+   "kind": "semantic_edge",
+   "expected": "unknown",
+   "scores": [
+    57,
+    -78,
+    24
+   ]
+  },
+  {
+   "text": "多久没睡了",
+   "kind": "semantic_edge",
+   "expected": "unknown",
+   "scores": [
+    51,
+    -59,
+    9
+   ]
+  },
+  {
+   "text": "醒醒该起床了",
+   "kind": "semantic_edge",
+   "expected": "unknown",
+   "scores": [
+    74,
+    -112,
+    38
+   ]
+  },
+  {
+   "text": "任务最晚什么时候被唤醒 从定时器到期到任务恢复运行的最大延迟是多少 超期几次",
+   "kind": "semantic_edge",
+   "expected": "wake",
+   "scores": [
+    409,
+    -106,
+    -294
+   ]
+  }
+ ]
+}

@@ -6400,6 +6400,7 @@ dependencies = [
 name = "qemu-rv32-sched"
 version = "0.1.0"
 dependencies = [
+ "ax-runtime",
  "ax-std",
 ]
 

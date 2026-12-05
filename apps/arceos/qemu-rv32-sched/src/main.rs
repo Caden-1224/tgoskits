@@ -366,6 +366,51 @@ fn round_robin_phase() {
     );
 }
 
+#[cfg(all(feature = "fifo-spawn-probe", not(feature = "esp32p4")))]
+fn fifo_spawn_phase() {
+    use ax_std::os::arceos::diagnostics::{timer_irq_count, with_scheduler_tick_paused};
+
+    thread::set_current_policy(SchedPolicy::Fifo {
+        priority: LOW_PRIORITY,
+    })
+    .expect("set FIFO creator policy");
+
+    for (case, priority, expected_order) in [
+        ("higher", HIGH_PRIORITY, (1, 0)),
+        ("equal", LOW_PRIORITY, (0, 1)),
+    ] {
+        let order = Arc::new(AtomicUsize::new(0));
+        let child_order = Arc::clone(&order);
+        let (child_join_handle, creator_rank, timer_irqs) = with_scheduler_tick_paused(|| {
+            let before = timer_irq_count();
+            let child_join_handle = thread::Builder::new()
+                .stack_size(TASK_STACK_SIZE)
+                .policy(SchedPolicy::Fifo { priority })
+                .spawn(move || child_order.fetch_add(1, Ordering::SeqCst));
+            // Record the first observation after spawn, before any blocking or logging.
+            let creator_rank = order.fetch_add(1, Ordering::SeqCst);
+            (child_join_handle, creator_rank, timer_irq_count() - before)
+        })
+        .expect("pause periodic scheduler ticks");
+
+        let child_rank = child_join_handle
+            .expect("spawn FIFO child")
+            .join()
+            .expect("join FIFO child");
+        println!(
+            "FIFO_SPAWN case={case} creator={creator_rank} child={child_rank} \
+             timer_irqs={timer_irqs}"
+        );
+        assert_eq!(timer_irqs, 0, "timer IRQ during FIFO spawn observation");
+        assert_eq!(
+            (creator_rank, child_rank),
+            expected_order,
+            "FIFO spawn order: {case}"
+        );
+    }
+    println!("FIFO_SPAWN_OK");
+}
+
 fn print_summary(name: &str, task: &TaskStats) {
     let wake_latency = task.wake_latency_ns.load(Ordering::Acquire);
     let wake_latency: &dyn core::fmt::Display = if name == "low" { &"N/A" } else { &wake_latency };
@@ -378,6 +423,12 @@ fn print_summary(name: &str, task: &TaskStats) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
+    // RV32 bare boot has no guest command line; the gate selects the probe at build time.
+    #[cfg(all(feature = "fifo-spawn-probe", not(feature = "esp32p4")))]
+    if matches!(option_env!("QEMU_RV32_FIFO_SPAWN_PROBE"), Some("1")) {
+        fifo_spawn_phase();
+    }
+
     thread::set_current_policy(SchedPolicy::Fifo {
         priority: MAIN_PRIORITY,
     })

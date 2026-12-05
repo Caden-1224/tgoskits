@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Build and run the ArceOS QEMU RV32 three-task priority scheduling demo.
 #
+# FIFO spawn gate: with no timer IRQ, a higher-priority child must run before
+# the creator's first observation after spawn; an equal-priority child must not.
+#
 # Ticket-15 gate: three FIFO workers (priority 10/5/1) must run high -> mid ->
 # low, high and mid must preempt the busy low worker, and every task must
 # report its run count, wall time and wake latency before QEMU_RV32_SCHED_OK.
@@ -20,12 +23,13 @@ cd "$repo_root"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
-timeout "${QEMU_TIMEOUT:-60}" cargo xtask arceos qemu --package qemu-rv32-sched \
-    --preset qemu-riscv32 | tee "$log"
+QEMU_RV32_FIFO_SPAWN_PROBE=1 timeout "${QEMU_TIMEOUT:-60}" cargo xtask arceos qemu --package qemu-rv32-sched \
+    --preset qemu-riscv32 --config apps/arceos/qemu-rv32-sched/fifo-spawn-probe.toml | tee "$log"
 
 grep -q 'arch = riscv32' "$log"
 grep -q 'platform = qemu-riscv32' "$log"
 grep -q 'QEMU_RV32_SCHED_OK' "$log"
+grep -qE '^FIFO_SPAWN_OK[[:space:]]*$' "$log"
 grep -q 'RUN task=high priority=10' "$log"
 grep -q 'RUN task=mid priority=5' "$log"
 grep -q 'RUN task=low priority=1' "$log"

@@ -6,6 +6,10 @@ pub mod timer;
 
 pub mod hard_timer;
 
+pub mod software;
+
+pub use software::{SoftwareTimer, SoftwareTimerCallback};
+
 pub(crate) mod registration;
 
 pub(crate) mod queue;

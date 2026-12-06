@@ -4,6 +4,7 @@ use core::ops::{Add, AddAssign, Sub, SubAssign};
 pub use core::time::Duration;
 
 use ax_api::time::AxTimeValue;
+pub use ax_runtime::task::time::{SoftwareTimer, SoftwareTimerCallback};
 
 /// A measurement of a monotonically nondecreasing clock.
 /// Opaque and useful only with [`Duration`].

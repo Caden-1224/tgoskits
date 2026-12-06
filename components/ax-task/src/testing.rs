@@ -7,8 +7,8 @@
 //! thread park/unpark protocol. This keeps the synchronization algorithms
 //! under test unchanged; only the runtime boundary is replaced.
 
-use alloc::sync::Arc;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use alloc::{boxed::Box, sync::Arc};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -20,12 +20,16 @@ use std::{
 use crate::{
     runtime::switch::{CurrentThreadPublication, ThreadIdentityV1},
     sched::SchedulePolicy,
-    thread::{TaskError, ThreadCore, ThreadHandle, ThreadId, WakeResult},
+    thread::{
+        TaskError, ThreadCore, ThreadHandle, ThreadId, WaitWakeClaim, WaitWakeDelivery, WakeResult,
+    },
     time::MonotonicDeadline,
 };
 
 thread_local! {
     static CURRENT_THREAD: RefCell<Option<ThreadHandle>> = const { RefCell::new(None) };
+    static BEFORE_WAIT_REGISTRATION: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static TEST_CLOCK: RefCell<Option<Arc<AtomicU64>>> = const { RefCell::new(None) };
 }
 
 static NEXT_THREAD_SLOT: AtomicU32 = AtomicU32::new(1);
@@ -40,6 +44,14 @@ fn host_threads() -> &'static Mutex<HashMap<ThreadId, std::thread::Thread>> {
 /// Captures one sample from the host monotonic clock used by the provider and
 /// host park implementation.
 pub(crate) fn now_ns() -> u64 {
+    if let Some(now) = TEST_CLOCK.with(|clock| {
+        clock
+            .borrow()
+            .as_ref()
+            .map(|now| now.load(Ordering::Acquire))
+    }) {
+        return now;
+    }
     static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
     let elapsed = EPOCH.get_or_init(std::time::Instant::now).elapsed();
     u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX / 2)
@@ -111,6 +123,50 @@ pub(crate) fn wake_thread(id: ThreadId) -> WakeResult {
             WakeResult::Notified
         }
         None => WakeResult::Exited,
+    }
+}
+
+/// Delivers a selected claim through the host park/unpark backend.
+pub(crate) fn deliver_wait_claim(id: ThreadId, claim: &WaitWakeClaim) -> Option<WaitWakeDelivery> {
+    let threads = host_threads()
+        .lock()
+        .expect("host thread registry poisoned");
+    let thread = threads.get(&id)?;
+    if !claim.deliver_selected() {
+        return Some(WaitWakeDelivery::Cancelled);
+    }
+    thread.unpark();
+    Some(WaitWakeDelivery::Delivered)
+}
+
+/// Installs a controlled monotonic clock in nanoseconds for `f` on this host thread.
+/// Install the same clock on all participants in a timed synchronization test.
+pub fn with_monotonic_clock<T>(clock: Arc<AtomicU64>, f: impl FnOnce() -> T) -> T {
+    struct RestoreClock(Option<Arc<AtomicU64>>);
+    impl Drop for RestoreClock {
+        fn drop(&mut self) {
+            TEST_CLOCK.with(|clock| clock.replace(self.0.take()));
+        }
+    }
+    let _restore = RestoreClock(TEST_CLOCK.with(|slot| slot.replace(Some(clock))));
+    f()
+}
+
+/// Pauses the next conditional wait after a false predicate, before queue registration.
+pub fn before_next_wait_registration(hook: impl FnOnce() + 'static) {
+    BEFORE_WAIT_REGISTRATION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        assert!(
+            slot.is_none(),
+            "a wait registration hook is already installed"
+        );
+        *slot = Some(Box::new(hook));
+    });
+}
+
+pub(crate) fn run_wait_registration_hook() {
+    if let Some(hook) = BEFORE_WAIT_REGISTRATION.with(|slot| slot.borrow_mut().take()) {
+        hook();
     }
 }
 

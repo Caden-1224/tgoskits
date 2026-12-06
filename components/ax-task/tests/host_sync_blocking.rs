@@ -9,14 +9,21 @@
 #![cfg(feature = "host-test")]
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use ax_task::{
     sched::{RtPriority, SchedulePolicy},
-    sync::{PrioritySemaphore, PrioritySemaphoreError, PriorityWaitQueue, Queue, QueueError},
+    sync::{
+        EventGroup, EventGroupError, EventWaitMode, PrioritySemaphore, PrioritySemaphoreError,
+        PriorityWaitQueue, Queue, QueueError,
+    },
     testing,
 };
 
@@ -49,6 +56,155 @@ fn wait_for_blocked(count: usize) {
         "timed out waiting for {count} blocked host threads; observed {}",
         testing::blocked_thread_count(),
     );
+}
+
+#[test]
+fn event_group_matches_all_waiters_against_one_snapshot_before_clearing() {
+    let _serial = test_lock();
+    init_main();
+    let group = Arc::new(EventGroup::new(0b100000));
+    let baseline = testing::park_epoch();
+    thread::scope(|scope| {
+        let (completed, results) = mpsc::channel();
+        let handles = [
+            (0b000011, EventWaitMode::All, true),
+            (0b001100, EventWaitMode::Any, true),
+            (0b010010, EventWaitMode::Any, false),
+        ]
+        .map(|(mask, mode, clear)| {
+            let group = Arc::clone(&group);
+            let completed = completed.clone();
+            scope.spawn(move || {
+                init_main();
+                let result = group.wait(mask, mode, clear, Some(Duration::from_secs(5)));
+                completed.send(result).unwrap();
+            })
+        });
+        wait_for_blocked(baseline + 3);
+        // Bit 1 overlaps two waiters; bit 4 belongs only to the retaining waiter.
+        group.set(0b010111);
+        for _ in 0..3 {
+            assert_eq!(
+                results
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("set must wake each waiter before its park deadline"),
+                Ok(0b110111),
+            );
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    });
+    assert_eq!(group.bits(), 0b110000);
+}
+
+#[test]
+fn event_group_zero_timeout_only_checks_retained_bits() {
+    let _serial = test_lock();
+    init_main();
+    let group = EventGroup::new(0x8000_0001);
+    let baseline = testing::park_epoch();
+    let poll = Some(Duration::ZERO);
+    assert_eq!(
+        group.wait(0, EventWaitMode::All, true, poll),
+        Err(EventGroupError::EmptyMask)
+    );
+    assert_eq!(
+        group.wait(3, EventWaitMode::All, true, poll),
+        Err(EventGroupError::Timeout)
+    );
+    assert_eq!(
+        group.wait(3, EventWaitMode::Any, false, poll),
+        Ok(0x8000_0001)
+    );
+    assert_eq!(
+        group.wait(3, EventWaitMode::Any, true, poll),
+        Ok(0x8000_0001)
+    );
+    assert_eq!(group.bits(), 0x8000_0000);
+    assert_eq!(testing::park_epoch(), baseline);
+}
+
+#[test]
+fn event_group_arbitrates_set_and_deadline_during_wait_registration() {
+    let _serial = test_lock();
+    init_main();
+    for expired in [false, true] {
+        check_event_group_deadline_race(false, expired);
+        check_event_group_deadline_race(true, expired);
+    }
+}
+
+fn check_event_group_deadline_race(already_parked: bool, expired: bool) {
+    const DEADLINE_NS: u64 = 1_000_000_000;
+    let clock = Arc::new(AtomicU64::new(0));
+    let group = EventGroup::new(0b1000);
+    let baseline = testing::park_epoch();
+    thread::scope(|scope| {
+        let (registered, registration) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let (finished, result) = mpsc::channel();
+        let waiter_clock = Arc::clone(&clock);
+        let group = &group;
+        let waiter = scope.spawn(move || {
+            init_main();
+            if !already_parked {
+                testing::before_next_wait_registration(move || {
+                    registered.send(()).unwrap();
+                    release.recv().unwrap();
+                });
+            }
+            let result = testing::with_monotonic_clock(waiter_clock, || {
+                group.wait(
+                    1,
+                    EventWaitMode::All,
+                    true,
+                    Some(Duration::from_nanos(DEADLINE_NS)),
+                )
+            });
+            finished.send(result).unwrap();
+        });
+        let expire_and_wake = || {
+            clock.store(DEADLINE_NS, Ordering::Release);
+            waiter.thread().unpark();
+        };
+        let reached_boundary = if already_parked {
+            testing::wait_until_blocked(baseline + 1, Duration::from_secs(2))
+        } else {
+            registration.recv_timeout(Duration::from_secs(2)).is_ok()
+        };
+        if !reached_boundary {
+            drop(resume);
+            expire_and_wake();
+            panic!("waiter did not reach the expected boundary");
+        }
+        if expired {
+            clock.store(DEADLINE_NS, Ordering::Release);
+        }
+        testing::with_monotonic_clock(Arc::clone(&clock), || group.set(1));
+        if !already_parked {
+            resume.send(()).unwrap();
+        } else if expired {
+            // Deliver the host timer wake only after set has seen the expired
+            // registration. No real time needs to elapse to pick the winner.
+            waiter.thread().unpark();
+        }
+        let expected = if expired {
+            Err(EventGroupError::Timeout)
+        } else {
+            Ok(0b1001)
+        };
+        let received = result.recv_timeout(Duration::from_secs(2));
+        if received.is_err() {
+            expire_and_wake();
+        }
+        assert_eq!(received.expect("event wait did not complete"), expected);
+        waiter.join().unwrap();
+    });
+    assert_eq!(group.bits(), if expired { 0b1001 } else { 0b1000 });
+    if !already_parked && !expired {
+        assert_eq!(testing::park_epoch(), baseline);
+    }
 }
 
 #[test]

@@ -31,6 +31,10 @@ pub(crate) fn wake_wait_claim_from_task(
 ) -> WaitWakeDelivery {
     debug_assert!(!task_runtime::in_hard_irq());
     let Ok(system) = runtime_task_system() else {
+        #[cfg(feature = "host-test")]
+        if let Some(delivery) = crate::testing::deliver_wait_claim(core.id(), claim) {
+            return delivery;
+        }
         claim.cancel_selected();
         return WaitWakeDelivery::Unavailable;
     };

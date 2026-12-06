@@ -7,6 +7,8 @@
 #[doc(hidden)]
 pub(crate) mod bridge;
 mod context;
+mod event_group;
+pub use event_group::{EventGroup, EventGroupError, EventWaitMode};
 mod migration;
 pub use migration::MigrationGuard;
 mod local_lock;

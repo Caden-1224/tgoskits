@@ -182,11 +182,7 @@ impl WaitQueue {
     where
         F: Fn() -> bool,
     {
-        loop {
-            if self.wait_once_if(None, &condition)? {
-                return Ok(());
-            }
-        }
+        self.try_wait_until_inner(None, condition).map(|_| ())
     }
 
     /// Blocks until notification or the relative timeout elapses.
@@ -237,17 +233,27 @@ impl WaitQueue {
     where
         F: Fn() -> bool,
     {
+        self.try_wait_until_inner(Some(deadline), condition)
+            .unwrap_or_else(|error| {
+                panic!("timed conditional wait must satisfy scheduler invariants: {error:?}")
+            })
+    }
+
+    /// Returns true for timeout and false when the condition wins.
+    pub(super) fn try_wait_until_inner<F>(
+        &self,
+        deadline: Option<MonotonicDeadline>,
+        condition: F,
+    ) -> Result<bool, TaskError>
+    where
+        F: Fn() -> bool,
+    {
         loop {
-            if task_runtime::monotonic_now().reached(deadline) {
-                return !condition();
+            if deadline.is_some_and(|deadline| task_runtime::monotonic_now().reached(deadline)) {
+                return Ok(!condition());
             }
-            let condition_met = self
-                .wait_once_if(Some(deadline), &condition)
-                .unwrap_or_else(|error| {
-                    panic!("timed conditional wait must satisfy scheduler invariants: {error:?}")
-                });
-            if condition_met {
-                return false;
+            if self.wait_once_if(deadline, &condition)? {
+                return Ok(false);
             }
         }
     }
@@ -381,6 +387,8 @@ impl WaitQueue {
             if condition() {
                 return Ok(WaitOutcome::Condition);
             }
+            #[cfg(feature = "host-test")]
+            crate::testing::run_wait_registration_hook();
             Some(generation)
         } else {
             None

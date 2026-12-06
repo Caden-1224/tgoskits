@@ -19,6 +19,12 @@
 
 #[cfg(feature = "nohz-probe")]
 mod nohz_probe;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "plic-probe",
+    not(feature = "esp32p4")
+))]
+mod plic_probe;
 
 use core::hint::spin_loop;
 
@@ -428,6 +434,13 @@ pub extern "C" fn main() {
         priority: MAIN_PRIORITY,
     })
     .expect("set main FIFO policy");
+
+    #[cfg(all(
+        target_arch = "riscv32",
+        feature = "plic-probe",
+        not(feature = "esp32p4")
+    ))]
+    plic_probe::run();
 
     let shared = Arc::new(DemoShared::new());
 

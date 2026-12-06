@@ -26,6 +26,8 @@ pub mod trap;
 
 #[cfg(feature = "axplat")]
 mod axplat_impl;
+#[cfg(feature = "axplat")]
+mod plic;
 
 #[cfg(target_arch = "riscv32")]
 pub use boot::rust_entry;

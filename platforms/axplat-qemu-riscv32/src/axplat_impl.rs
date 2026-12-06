@@ -14,7 +14,7 @@ use ax_plat::{
     init::InitIf,
     irq::{
         CPU_LOCAL_IRQ_DOMAIN, HwIrq, IpiTarget, IrqAffinity, IrqError, IrqId, IrqIf, IrqOrigin,
-        IrqSource, IrqTrigger, TrapVector,
+        IrqSource, IrqTrigger, RISCV_PLIC_DOMAIN, TrapVector,
     },
     mem::{
         CpuSharedMemoryModel, DCacheOp, IomapAttrs, IomapDecision, IomapError, MemIf, PhysAddr,
@@ -27,8 +27,8 @@ use ax_plat::{
 };
 
 use crate::{
-    config::{MAX_CPU_NUM, PLATFORM_NAME},
-    console, mem, power, time,
+    config::{EXTERNAL_IRQ_CAUSE, MAX_CPU_NUM, PLATFORM_NAME, UART_IRQ_NUMBER},
+    console, mem, plic, power, time,
 };
 
 struct PlatformInfoImpl;
@@ -53,9 +53,13 @@ impl InitIf for InitIfImpl {
     }
 
     fn init_later(_cpu_id: usize, _arg: usize) {
-        // axhal::init_early installs the M-mode trap vector through
-        // crate::platform::init_trap(); this single-source slice has no PLIC
-        // routing or secondary CPU to initialize here.
+        // Set up the static controller here: ax-runtime skips init_boot_irqs
+        // when there is no rdrive instance. CLINT is configured separately.
+        plic::init();
+        // SAFETY: the M-mode trap vector is installed and PLIC lines start masked.
+        unsafe {
+            core::arch::asm!("csrs mie, {}", in(reg) 1usize << EXTERNAL_IRQ_CAUSE, options(nostack));
+        }
     }
 }
 
@@ -267,17 +271,22 @@ impl TimeIf for TimeIfImpl {
 
 struct IrqIfImpl;
 
+const UART_IRQ: IrqId = IrqId::new(RISCV_PLIC_DOMAIN, HwIrq(UART_IRQ_NUMBER));
+
 #[impl_plat_interface]
 impl IrqIf for IrqIfImpl {
     fn prepare(_vector: TrapVector) {}
 
     fn init_boot_irqs(_cpu_id: usize) -> Result<(), IrqError> {
-        // The M-mode trap vector is already installed by init_early; the CLINT
-        // timer is the only boot IRQ source on this single-core slice.
+        // Static routing was established in InitIf::init_later.
         Ok(())
     }
 
     fn set_enable(irq: IrqId, enabled: bool) -> Result<(), IrqError> {
+        if irq == UART_IRQ {
+            plic::set_uart_enabled(enabled);
+            return Ok(());
+        }
         if irq != <TimeIfImpl as ax_plat::time::TimeIf>::irq_num() {
             return Err(IrqError::Unsupported);
         }
@@ -303,16 +312,28 @@ impl IrqIf for IrqIfImpl {
     }
 
     fn handle(vector: TrapVector, origin: IrqOrigin) -> Option<IrqId> {
-        let irq = <TimeIfImpl as ax_plat::time::TimeIf>::irq_num();
-        if vector.0 != irq.hwirq.0 as usize {
-            return None;
+        let cpu = ax_plat::irq::CpuId(ax_plat::percpu::this_cpu_id());
+        let timer = <TimeIfImpl as ax_plat::time::TimeIf>::irq_num();
+        match vector.0 {
+            vector if vector == timer.hwirq.0 as usize => {
+                ax_plat::irq::dispatch_irq_on(timer, cpu, origin);
+                Some(timer)
+            }
+            EXTERNAL_IRQ_CAUSE => {
+                let token = plic::claim();
+                let irq = if token == UART_IRQ_NUMBER {
+                    ax_plat::irq::dispatch_irq_on(UART_IRQ, cpu, origin);
+                    Some(UART_IRQ)
+                } else {
+                    None
+                };
+                if token != 0 {
+                    plic::complete(token);
+                }
+                irq
+            }
+            _ => None,
         }
-        ax_plat::irq::dispatch_irq_on(
-            irq,
-            ax_plat::irq::CpuId(ax_plat::percpu::this_cpu_id()),
-            origin,
-        );
-        Some(irq)
     }
 
     fn send_ipi(_irq_num: IrqId, _target: IpiTarget) -> Result<(), IrqError> {
@@ -323,8 +344,14 @@ impl IrqIf for IrqIfImpl {
         IrqId::new(CPU_LOCAL_IRQ_DOMAIN, HwIrq(3))
     }
 
-    fn resolve_source(_source: IrqSource) -> Result<IrqId, IrqError> {
-        Err(IrqError::Unsupported)
+    fn resolve_source(source: IrqSource) -> Result<IrqId, IrqError> {
+        match source {
+            IrqSource::ControllerLine {
+                domain: RISCV_PLIC_DOMAIN,
+                hwirq: HwIrq(UART_IRQ_NUMBER),
+            } => Ok(UART_IRQ),
+            _ => Err(IrqError::Unsupported),
+        }
     }
 
     fn resolve_percpu(hwirq: HwIrq) -> Result<IrqId, IrqError> {

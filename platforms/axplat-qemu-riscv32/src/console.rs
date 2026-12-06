@@ -1,7 +1,7 @@
-//! Polling NS16550 console driver for the QEMU virt UART.
+//! NS16550 console driver for the QEMU virt UART.
 //!
-//! The early boot slice deliberately uses polling only: no interrupt handler,
-//! no allocation, and no dependency on the scheduler.
+//! Boot and transmit use polling. A registered receive handler can enable
+//! RX interrupts and drain the input without changing the transmit path.
 
 use core::fmt::{self, Write};
 
@@ -14,6 +14,7 @@ const LCR: usize = 3;
 const MCR: usize = 4;
 const LSR: usize = 5;
 
+const IER_RX_AVAILABLE: u8 = 1 << 0;
 const LSR_DATA_READY: u8 = 1 << 0;
 const LSR_THR_EMPTY: u8 = 1 << 5;
 
@@ -67,9 +68,26 @@ pub fn write_line(text: &str) {
     write_bytes(b"\r\n");
 }
 
+/// Enables or disables the UART RX interrupt without affecting TX.
+///
+/// The receive owner must serialize calls with other UART interrupt setup and
+/// arrange for the handler to drain RX while it is enabled.
+pub fn set_rx_interrupt_enabled(enabled: bool) {
+    let ier = read_reg(IER_DLM) & !IER_RX_AVAILABLE;
+    write_reg(IER_DLM, ier | if enabled { IER_RX_AVAILABLE } else { 0 });
+}
+
+/// Reports if a byte can be read, without consuming it.
+///
+/// Only the current receive owner should use this to decide whether to read;
+/// the result does not reserve a byte against another reader.
+pub fn rx_ready() -> bool {
+    read_reg(LSR) & LSR_DATA_READY != 0
+}
+
 /// Reads one byte if the UART has one ready.
 pub fn read_byte() -> Option<u8> {
-    if read_reg(LSR) & LSR_DATA_READY != 0 {
+    if rx_ready() {
         Some(read_reg(RBR_THR_DLL))
     } else {
         None

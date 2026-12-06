@@ -10,7 +10,16 @@ arceos-bare = ["dep:ax-std", "ax-std/arceos-bare", "ax-std/qperf-metrics"]
 fifo-spawn-probe = ["arceos-bare", "dep:ax-runtime", "ax-runtime/scheduler-tick-pause"]
 nohz-probe = ["arceos-bare", "dep:ax-runtime", "ax-runtime/idle-clockevent-probe"]
 esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
+plic-probe = ["arceos-bare", "dep:axplat-qemu-riscv32"]
 
 [dependencies]
 ax-runtime = { workspace = true, optional = true, default-features = false }
 ax-std = { workspace = true, optional = true, default-features = false }
+
+[target.'cfg(target_arch = "riscv32")'.dependencies]
+axplat-qemu-riscv32 = { workspace = true, optional = true }
+
+[[package.metadata.clippy.configurations]]
+name = "riscv32-plic"
+target = "riscv32imac-unknown-none-elf"
+features = ["plic-probe"]

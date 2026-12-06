@@ -179,35 +179,29 @@ extern "C" fn trap_handler(frame: *mut KernelTrapFrame) {
     let frame = unsafe { &mut *frame };
 
     if frame.is_interrupt() {
-        match frame.cause() & CAUSE_CODE_MASK {
+        let cause = frame.cause() & CAUSE_CODE_MASK;
+        match cause {
+            #[cfg(feature = "axplat")]
+            TIMER_CAUSE | crate::config::EXTERNAL_IRQ_CAUSE => {
+                // Run registered IRQ actions inside axhal's hardirq accounting
+                // and IRQ-return scheduling boundary.
+                let context = ax_cpu::trap::InterruptedContext {
+                    pc: frame.ip(),
+                    sp: frame.regs[2],
+                    fp: frame.regs[8],
+                    privilege: ax_cpu::trap::InterruptedPrivilege::Kernel,
+                };
+                ax_cpu::trap::dispatch_irq(cause, ax_cpu::trap::TrapOrigin::Kernel, Some(context));
+            }
+            #[cfg(not(feature = "axplat"))]
             TIMER_CAUSE => {
-                #[cfg(feature = "axplat")]
-                {
-                    // Route through ax-cpu's runtime hook so axhal's IRQ entry
-                    // accounting (hardirq_enter/exit and IRQ-return scheduling)
-                    // wraps the registered timer action.
-                    let context = ax_cpu::trap::InterruptedContext {
-                        pc: frame.ip(),
-                        sp: frame.regs[2],
-                        fp: frame.regs[8],
-                        privilege: ax_cpu::trap::InterruptedPrivilege::Kernel,
-                    };
-                    ax_cpu::trap::dispatch_irq(
-                        TIMER_CAUSE,
-                        ax_cpu::trap::TrapOrigin::Kernel,
-                        Some(context),
-                    );
-                }
-                #[cfg(not(feature = "axplat"))]
-                {
-                    let tick = TICKS.fetch_add(1, Ordering::AcqRel) + 1;
-                    let next = NEXT_TICK
-                        .load(Ordering::Acquire)
-                        .saturating_add(TICK_PERIOD_TICKS);
-                    NEXT_TICK.store(next, Ordering::Release);
-                    time::set_oneshot_ticks(next);
-                    console::print(format_args!("TICK {tick}\r\n"));
-                }
+                let tick = TICKS.fetch_add(1, Ordering::AcqRel) + 1;
+                let next = NEXT_TICK
+                    .load(Ordering::Acquire)
+                    .saturating_add(TICK_PERIOD_TICKS);
+                NEXT_TICK.store(next, Ordering::Release);
+                time::set_oneshot_ticks(next);
+                console::print(format_args!("TICK {tick}\r\n"));
             }
             other => {
                 console::print(format_args!(

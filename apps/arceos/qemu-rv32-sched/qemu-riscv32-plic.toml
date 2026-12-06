@@ -1,0 +1,28 @@
+args = [
+  "-machine", "virt",
+  "-cpu", "rv32",
+  "-m", "512M",
+  "-smp", "1",
+  "-nographic",
+  "-bios", "none",
+  "-serial", "mon:stdio",
+]
+uefi = false
+to_bin = false
+fail_regex = ["(?i)\\bpanic(?:ked)?\\b"]
+timeout = 30
+
+[[shell_check_steps]]
+shell_prefix = "RV32_PLIC_MASKED_INPUT>"
+shell_cmd = "A"
+success_regex = ["RV32_PLIC_MASKED_OK entries=0 rx_ready=true"]
+timeout = 10
+
+[[shell_check_steps]]
+shell_prefix = "RV32_PLIC_REARM_INPUT>"
+shell_cmd = "B"
+success_regex = ["RV32_PLIC_OK source=10 entries=[2-4] empty=0 bytes=410a420a"]
+timeout = 10
+
+[[shell_check_steps]]
+success_regex = ["QEMU_RV32_SCHED_OK"]

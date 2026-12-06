@@ -19,6 +19,14 @@ pub const PHYS_MEMORY_SIZE: usize = 0x2000_0000;
 pub const UART_BASE: usize = 0x1000_0000;
 /// Base address of the CLINT timer block.
 pub const CLINT_BASE: usize = 0x0200_0000;
+/// Base address of the platform-level interrupt controller.
+pub(crate) const PLIC_BASE: usize = 0x0c00_0000;
+/// NS16550 receive interrupt source on QEMU virt's PLIC.
+#[cfg(feature = "axplat")]
+pub const UART_IRQ_NUMBER: u32 = 10;
+/// Machine external interrupt cause number (`mcause`).
+#[cfg(feature = "axplat")]
+pub(crate) const EXTERNAL_IRQ_CAUSE: usize = 11;
 /// Base address of the SiFive test finisher.
 pub const TEST_DEVICE_BASE: usize = 0x0010_0000;
 
@@ -36,7 +44,7 @@ pub const MAX_CPU_NUM: usize = 1;
 pub const MMIO_RANGES: &[(usize, usize)] = &[
     (TEST_DEVICE_BASE, 0x1000),
     (CLINT_BASE, 0x1_0000),
-    (0x0c00_0000, 0x0400_0000), // PLIC
+    (PLIC_BASE, 0x0400_0000),
     (UART_BASE, 0x1000),
     (0x1000_1000, 0x8000),      // virtio-mmio
     (0x3000_0000, 0x1000_0000), // PCI config space

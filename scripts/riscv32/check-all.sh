@@ -17,7 +17,8 @@ for check in \
     check-qemu-rv32-sched.sh \
     check-qemu-rv32-sched-app.sh \
     check-qemu-rv32-hello.sh \
-    check-qemu-rv32-timer.sh; do
+    check-qemu-rv32-timer.sh \
+    check-qemu-rv32-freertos.sh; do
     echo "==> $check"
     "./scripts/riscv32/$check"
 done

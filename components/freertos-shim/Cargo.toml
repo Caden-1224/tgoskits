@@ -1,0 +1,9 @@
+[package]
+name = "freertos-shim"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "Minimal FreeRTOS C ABI over ArceOS Rust task primitives"
+
+[dependencies]
+ax-task = { path = "../ax-task", default-features = false }

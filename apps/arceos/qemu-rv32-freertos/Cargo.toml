@@ -1,0 +1,14 @@
+[package]
+name = "qemu-rv32-freertos"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+default = ["arceos-bare"]
+arceos-bare = ["dep:ax-std", "ax-std/arceos-bare"]
+freertos-demo = ["arceos-bare", "dep:freertos-shim"]
+
+[dependencies]
+ax-std = { workspace = true, optional = true, default-features = false }
+freertos-shim = { path = "../../../components/freertos-shim", optional = true }

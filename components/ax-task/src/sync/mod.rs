@@ -79,3 +79,4 @@ pub mod irq;
 pub mod membarrier;
 
 pub(crate) mod wait_queue;
+pub use self::wait_queue::{sleep, sleep_until};

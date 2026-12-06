@@ -24,6 +24,7 @@ members = [
     "components/ax-config",
     "components/ax-lazyinit",
     "components/ax-task",
+    "components/freertos-shim",
     "components/axbacktrace",
     "components/axcpu",
     "components/axio",

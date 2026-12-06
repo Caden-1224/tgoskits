@@ -13,7 +13,8 @@ mod mutex;
 #[doc(no_inline)]
 pub use ax_runtime::task::sync::{
     EventGroup, EventGroupError, EventWaitMode, PrioritySemaphore, PrioritySemaphoreError,
-    PriorityWaitQueue, Queue, QueueError, WakePolicy,
+    PriorityWaitQueue, Queue, QueueError, TaskNotification, TaskNotificationError,
+    TaskNotificationSender, WakePolicy,
 };
 pub use ax_runtime::task::thread::TaskError;
 

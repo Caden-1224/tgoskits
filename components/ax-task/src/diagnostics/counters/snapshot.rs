@@ -252,6 +252,7 @@ impl QperfSchedulerMetrics {
             irq_entries(IrqGuardSource::RootDeadlineIndexTicket);
         let irq_ticket_root_domain_push_entries = irq_entries(IrqGuardSource::RootDomainPushTicket);
         let irq_guard_ticket_entries = irq_ticket_thread_sched_entries
+            + irq_entries(IrqGuardSource::TaskNotificationTicket)
             + irq_ticket_deadline_server_entries
             + irq_ticket_cpu_run_queue_entries
             + irq_ticket_cpu_rt_bandwidth_entries
@@ -261,6 +262,7 @@ impl QperfSchedulerMetrics {
             + irq_ticket_root_deadline_index_entries
             + irq_ticket_root_domain_push_entries;
         let irq_guard_ticket_none = irq_none(IrqGuardSource::ThreadSchedTicket)
+            + irq_none(IrqGuardSource::TaskNotificationTicket)
             + irq_none(IrqGuardSource::DeadlineServerTicket)
             + irq_none(IrqGuardSource::CpuRunQueueTransactionTicket)
             + irq_none(IrqGuardSource::CpuRunQueueOwnerCurrentThreadObservationTicket)

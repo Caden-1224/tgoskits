@@ -153,6 +153,11 @@ impl ThreadHandle {
         self.core.state()
     }
 
+    /// Creates a fixed sender for this task's notification slot.
+    pub fn notification_sender(&self) -> crate::sync::TaskNotificationSender {
+        crate::sync::TaskNotificationSender::new(Arc::clone(&self.core))
+    }
+
     /// Creates a non-owning lifecycle observer.
     pub fn downgrade(&self) -> WeakThreadHandle {
         WeakThreadHandle {
@@ -506,6 +511,7 @@ pub(crate) struct ThreadCore {
     effective_deadline_active: AtomicBool,
     effective_deadline_ns: AtomicU64,
     state: Arc<ThreadLifecycle>,
+    pub(crate) notification: crate::sync::TaskNotification,
     reap_signal: Arc<ThreadReapSignal>,
     reap_gate: AtomicUsize,
     scheduler_activity_gate: AtomicUsize,
@@ -603,6 +609,7 @@ impl ThreadCore {
             effective_deadline_active: AtomicBool::new(false),
             effective_deadline_ns: AtomicU64::new(0),
             state: lifecycle,
+            notification: crate::sync::TaskNotification::new(),
             reap_signal,
             reap_gate: AtomicUsize::new(0),
             scheduler_activity_gate: AtomicUsize::new(0),

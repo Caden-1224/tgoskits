@@ -149,12 +149,13 @@ impl CurrentParkResume {
 impl PreparedCurrentPark {
     /// Creates one synthetic park for the host-test execution model.
     #[cfg(feature = "host-test")]
-    pub(crate) fn host(thread: Arc<ThreadCore>) -> Self {
-        Self {
+    pub(crate) fn host(thread: Arc<ThreadCore>) -> Result<Self, TaskError> {
+        let park = crate::testing::HostPark::new(&thread)?;
+        Ok(Self {
             thread,
             ticket: None,
-            target: ParkTarget::Host(crate::testing::HostPark::new()),
-        }
+            target: ParkTarget::Host(park),
+        })
     }
 
     /// Returns the generation-bearing scheduler identity being parked.
@@ -174,7 +175,7 @@ impl PreparedCurrentPark {
     pub fn generation(&self) -> u64 {
         match &self.target {
             #[cfg(feature = "host-test")]
-            ParkTarget::Host(_) => 0,
+            ParkTarget::Host(park) => park.generation(),
             ParkTarget::Runtime(_) => self
                 .ticket()
                 .expect("prepared park ticket remains owned")
@@ -202,7 +203,7 @@ impl PreparedCurrentPark {
         if let ParkTarget::Host(host) = &mut self.target {
             let deadline_expired = host.commit();
             return Ok(CurrentParkResume {
-                generation: 0,
+                generation: host.generation(),
                 deadline_expired,
                 disposition: CurrentParkDisposition::BlockedAndResumed,
             });
@@ -247,8 +248,7 @@ impl PreparedCurrentPark {
     /// Cancels this transaction without blocking the current thread.
     pub fn cancel(mut self) -> Result<(), TaskError> {
         #[cfg(feature = "host-test")]
-        if let ParkTarget::Host(host) = &mut self.target {
-            host.cancel();
+        if matches!(&self.target, ParkTarget::Host(_)) {
             return Ok(());
         }
         {
@@ -316,7 +316,7 @@ pub(crate) fn begin_current_park_with_permit(
         let thread = current_thread_core_arc()?;
         Ok(CurrentParkStart::Prepared(PreparedCurrentPark::host(
             thread,
-        )))
+        )?))
     }
     #[cfg(not(feature = "host-test"))]
     {

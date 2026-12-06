@@ -21,6 +21,12 @@
 mod nohz_probe;
 #[cfg(all(
     target_arch = "riscv32",
+    feature = "queue-irq-probe",
+    not(feature = "esp32p4")
+))]
+mod notification_irq_probe;
+#[cfg(all(
+    target_arch = "riscv32",
     feature = "plic-probe",
     not(feature = "esp32p4")
 ))]
@@ -453,7 +459,10 @@ pub extern "C" fn main() {
         feature = "queue-irq-probe",
         not(feature = "esp32p4")
     ))]
-    queue_irq_probe::run();
+    {
+        queue_irq_probe::run();
+        notification_irq_probe::run();
+    }
 
     let shared = Arc::new(DemoShared::new());
 

@@ -40,7 +40,10 @@ impl TaskSystem {
         current: &ThreadCore,
     ) -> Result<ParkPrepare, TaskError> {
         let core = current;
-        let placement = core.sched().placement();
+        // Serialize a new generation and its Parking publication against
+        // exact wakes that validate the previous generation under this lock.
+        let sched = core.sched().lock();
+        let placement = &sched.placement;
         let queued_cpu = placement.queued_cpu();
         if core.state() != ThreadState::Running
             || queued_cpu.is_none()

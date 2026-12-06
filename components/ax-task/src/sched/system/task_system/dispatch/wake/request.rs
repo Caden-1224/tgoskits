@@ -188,13 +188,15 @@ impl TaskSystem {
                     return WaitWakeDelivery::Cancelled;
                 }
 
-                // The sticky publication normally makes the owner's final
-                // park CAS restore Running. The rq-only block path may win
-                // that CAS immediately before this store; the state returned
-                // by fetch_or then proves that this waker must finish wakeup
-                // instead of leaving a sleeping task with a pending bit.
-                let wake = core.publish_wake();
-                if wake.state() != ThreadState::Blocked {
+                // A sticky notification makes the owner's final park CAS
+                // restore Running. If the rq-only parker published Blocked
+                // first, finish the wakeup instead of leaving a pending bit.
+                let Some(wake) = core.publish_park_wake() else {
+                    // The rq-only park may also abort back to Running. A
+                    // claim for that park must not leak into the next one.
+                    return WaitWakeDelivery::Delivered;
+                };
+                if wake.state() == ThreadState::Parking {
                     return WaitWakeDelivery::Delivered;
                 }
                 // The rq-only parker does not take this task lock. It reserves

@@ -87,8 +87,13 @@ impl ThreadLifecycle {
             // and runnable-thread wakes. Clear the former in this same CAS for
             // every New transition, including bootstrap. A racing wake that
             // observes Running publishes after this CAS and remains pending.
+            // Cancelling or completing a park retires notifications for that
+            // park. A second exact wake can race the rq-only path between its
+            // first consume and this transition; clear it in the same CAS.
             let retained = if current == ThreadState::New {
                 0
+            } else if current == ThreadState::Parking && next == ThreadState::Running {
+                observed & !(STATE_MASK | WAKE_STATE_PUBLISHED)
             } else {
                 observed & !STATE_MASK
             };
@@ -126,6 +131,24 @@ impl ThreadLifecycle {
             already_pending: notification & WAKE_PENDING != 0,
             saved_state_only,
         }
+    }
+
+    pub(crate) fn publish_park_wake(&self) -> Option<WakePublication> {
+        let previous = self
+            .state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |observed| {
+                matches!(
+                    decode_state(observed),
+                    ThreadState::Parking | ThreadState::Blocked
+                )
+                .then(|| publish_ordinary_notification(observed))
+            })
+            .ok()?;
+        Some(WakePublication {
+            state: decode_state(previous),
+            already_pending: previous & WAKE_PENDING != 0,
+            saved_state_only: false,
+        })
     }
 
     #[cfg(test)]
@@ -295,6 +318,27 @@ mod tests {
         );
         assert_eq!(lifecycle.state(), ThreadState::Running);
         assert!(!lifecycle.consume_wake(false));
+    }
+
+    #[test]
+    fn exact_park_wake_cannot_leave_a_sticky_notification_on_a_running_task() {
+        let lifecycle = ThreadLifecycle::new();
+        lifecycle.transition(ThreadState::Running).unwrap();
+        lifecycle.transition(ThreadState::Parking).unwrap();
+        assert_eq!(
+            lifecycle.publish_park_wake().unwrap().state(),
+            ThreadState::Parking
+        );
+        assert!(lifecycle.take_park_notification());
+        // A second sender can publish after the rq-only path consumes the
+        // first notification but before it restores Running.
+        assert_eq!(
+            lifecycle.publish_park_wake().unwrap().state(),
+            ThreadState::Parking
+        );
+        lifecycle.transition(ThreadState::Running).unwrap();
+        assert!(lifecycle.publish_park_wake().is_none());
+        assert!(!lifecycle.take_park_notification());
     }
 
     #[test]

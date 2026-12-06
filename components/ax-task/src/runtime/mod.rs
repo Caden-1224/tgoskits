@@ -25,6 +25,7 @@ pub(crate) enum PreemptGuardSource {
 #[repr(usize)]
 pub(crate) enum IrqGuardSource {
     ThreadSchedTicket,
+    TaskNotificationTicket,
     DeadlineServerTicket,
     CpuRunQueueTransactionTicket,
     CpuRunQueueOwnerCurrentThreadObservationTicket,

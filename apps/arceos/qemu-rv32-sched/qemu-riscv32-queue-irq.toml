@@ -37,4 +37,10 @@ success_regex = ["RV32_QUEUE_IRQ_OK irq_bytes=6 accepted=4 full=2 returned=440a 
 timeout = 10
 
 [[shell_check_steps]]
+shell_prefix = "RV32_NOTIFICATION_IRQ_BLOCKED_INPUT>"
+shell_cmd = "N"
+success_regex = ["RV32_NOTIFICATION_IRQ_OK bytes=2 value=c100004e"]
+timeout = 10
+
+[[shell_check_steps]]
 success_regex = ["QEMU_RV32_SCHED_OK"]

@@ -27,6 +27,10 @@ impl ThreadCore {
         self.state.publish_wake()
     }
 
+    pub(crate) fn publish_park_wake(&self) -> Option<WakePublication> {
+        self.state.publish_park_wake()
+    }
+
     /// The caller holds the task scheduler lock across saved-state changes.
     pub(crate) fn enter_rt_lock_wait(&self) -> Result<(), TaskError> {
         if self.state.in_rt_lock_wait() {

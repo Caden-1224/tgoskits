@@ -10,7 +10,7 @@
 use alloc::{boxed::Box, sync::Arc};
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     sync::{Mutex, OnceLock},
     thread_local,
@@ -21,13 +21,16 @@ use crate::{
     runtime::switch::{CurrentThreadPublication, ThreadIdentityV1},
     sched::SchedulePolicy,
     thread::{
-        TaskError, ThreadCore, ThreadHandle, ThreadId, WaitWakeClaim, WaitWakeDelivery, WakeResult,
+        TaskError, ThreadCore, ThreadHandle, ThreadId, ThreadState, WaitWakeClaim,
+        WaitWakeDelivery, WakeResult,
     },
     time::MonotonicDeadline,
 };
 
 thread_local! {
-    static CURRENT_THREAD: RefCell<Option<ThreadHandle>> = const { RefCell::new(None) };
+    static CURRENT_THREAD: RefCell<Option<HostCurrent>> = const { RefCell::new(None) };
+    static BEFORE_EXACT_WAKE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static WAIT_CLAIM_DELIVERIES: Cell<usize> = const { Cell::new(0) };
     static BEFORE_WAIT_REGISTRATION: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     static TEST_CLOCK: RefCell<Option<Arc<AtomicU64>>> = const { RefCell::new(None) };
 }
@@ -35,9 +38,29 @@ thread_local! {
 static NEXT_THREAD_SLOT: AtomicU32 = AtomicU32::new(1);
 static BLOCKED_THREADS: AtomicUsize = AtomicUsize::new(0);
 static PARK_EPOCH: AtomicUsize = AtomicUsize::new(0);
-static HOST_THREADS: OnceLock<Mutex<HashMap<ThreadId, std::thread::Thread>>> = OnceLock::new();
+struct HostCurrent(ThreadHandle);
 
-fn host_threads() -> &'static Mutex<HashMap<ThreadId, std::thread::Thread>> {
+impl Drop for HostCurrent {
+    fn drop(&mut self) {
+        self.0
+            .runtime_core_arc()
+            .transition_state(ThreadState::Exited)
+            .expect("host thread exits from Running");
+        host_threads()
+            .lock()
+            .expect("host thread registry poisoned")
+            .remove(&self.0.id());
+    }
+}
+
+struct HostThread {
+    thread: std::thread::Thread,
+    active_park: Option<u64>,
+}
+
+static HOST_THREADS: OnceLock<Mutex<HashMap<ThreadId, HostThread>>> = OnceLock::new();
+
+fn host_threads() -> &'static Mutex<HashMap<ThreadId, HostThread>> {
     HOST_THREADS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -70,15 +93,21 @@ pub fn init_current_thread(policy: SchedulePolicy) -> Result<(), TaskError> {
     host_threads()
         .lock()
         .expect("host thread registry poisoned")
-        .insert(id, std::thread::current());
-    CURRENT_THREAD.with(|current| *current.borrow_mut() = Some(handle));
+        .insert(
+            id,
+            HostThread {
+                thread: std::thread::current(),
+                active_park: None,
+            },
+        );
+    CURRENT_THREAD.with(|current| *current.borrow_mut() = Some(HostCurrent(handle)));
     Ok(())
 }
 
 /// Returns the calling OS thread's synthetic scheduler handle.
 pub(crate) fn current_handle() -> Result<ThreadHandle, TaskError> {
     CURRENT_THREAD
-        .with(|current| current.borrow().as_ref().cloned())
+        .with(|current| current.borrow().as_ref().map(|current| current.0.clone()))
         .ok_or(TaskError::NoRunnableThread)
 }
 
@@ -119,7 +148,7 @@ pub(crate) fn wake_thread(id: ThreadId) -> WakeResult {
         .expect("host thread registry poisoned");
     match threads.get(&id) {
         Some(thread) => {
-            thread.unpark();
+            thread.thread.unpark();
             WakeResult::Notified
         }
         None => WakeResult::Exited,
@@ -132,11 +161,32 @@ pub(crate) fn deliver_wait_claim(id: ThreadId, claim: &WaitWakeClaim) -> Option<
         .lock()
         .expect("host thread registry poisoned");
     let thread = threads.get(&id)?;
+    if thread.active_park != Some(claim.park_generation()) {
+        claim.cancel_selected();
+        return Some(WaitWakeDelivery::Cancelled);
+    }
     if !claim.deliver_selected() {
         return Some(WaitWakeDelivery::Cancelled);
     }
-    thread.unpark();
+    WAIT_CLAIM_DELIVERIES.with(|count| count.set(count.get() + 1));
+    thread.thread.unpark();
     Some(WaitWakeDelivery::Delivered)
+}
+
+/// Number of exact park claims delivered by the calling synthetic task.
+pub fn wait_claim_deliveries() -> usize {
+    WAIT_CLAIM_DELIVERIES.with(Cell::get)
+}
+
+/// Pauses the next exact wake on this host thread, before scheduler delivery.
+pub fn before_next_exact_wake(hook: impl FnOnce() + 'static) {
+    BEFORE_EXACT_WAKE.with(|slot| assert!(slot.replace(Some(Box::new(hook))).is_none()));
+}
+
+pub(crate) fn run_before_exact_wake_hook() {
+    if let Some(hook) = BEFORE_EXACT_WAKE.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
 }
 
 /// Installs a controlled monotonic clock in nanoseconds for `f` on this host thread.
@@ -209,12 +259,31 @@ pub(crate) fn leave_blocked() {
 /// One synthetic park owned by a calling OS thread.
 #[derive(Debug)]
 pub(crate) struct HostPark {
+    id: ThreadId,
+    generation: u64,
     deadline: Option<MonotonicDeadline>,
 }
 
 impl HostPark {
-    pub(crate) const fn new() -> Self {
-        Self { deadline: None }
+    pub(crate) fn new(core: &ThreadCore) -> Result<Self, TaskError> {
+        let id = core.id();
+        let generation = core.next_park_generation()?;
+        let mut threads = host_threads()
+            .lock()
+            .expect("host thread registry poisoned");
+        let thread = threads
+            .get_mut(&id)
+            .expect("host current thread registered");
+        assert!(thread.active_park.replace(generation).is_none());
+        Ok(Self {
+            id,
+            generation,
+            deadline: None,
+        })
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub(crate) fn arm_deadline(&mut self, deadline: MonotonicDeadline) {
@@ -248,6 +317,16 @@ impl HostPark {
         leave_blocked();
         deadline_expired
     }
+}
 
-    pub(crate) fn cancel(&mut self) {}
+impl Drop for HostPark {
+    fn drop(&mut self) {
+        let mut threads = host_threads()
+            .lock()
+            .expect("host thread registry poisoned");
+        let thread = threads
+            .get_mut(&self.id)
+            .expect("host current thread registered");
+        assert_eq!(thread.active_park.take(), Some(self.generation));
+    }
 }

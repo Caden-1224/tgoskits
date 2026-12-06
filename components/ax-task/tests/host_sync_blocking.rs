@@ -22,9 +22,10 @@ use ax_task::{
     sched::{RtPriority, SchedulePolicy},
     sync::{
         EventGroup, EventGroupError, EventWaitMode, PrioritySemaphore, PrioritySemaphoreError,
-        PriorityWaitQueue, Queue, QueueError,
+        PriorityWaitQueue, Queue, QueueError, TaskNotification, TaskNotificationError,
     },
     testing,
+    thread::current::{CurrentParkStart, begin_current_park, current_thread_handle},
 };
 
 /// Host blocking tests share process-wide park counters, so run them serially.
@@ -56,6 +57,132 @@ fn wait_for_blocked(count: usize) {
         "timed out waiting for {count} blocked host threads; observed {}",
         testing::blocked_thread_count(),
     );
+}
+
+#[test]
+fn task_notification_keeps_zero_and_overwrites_unread_values() {
+    let _serial = test_lock();
+    init_main();
+    let sender = current_thread_handle().unwrap().notification_sender();
+    let poll = Some(Duration::ZERO);
+    sender.send(u32::MAX).unwrap();
+    sender.send(0).unwrap();
+    assert_eq!(TaskNotification::wait(poll), Ok(0));
+    assert_eq!(
+        TaskNotification::wait(poll),
+        Err(TaskNotificationError::Timeout)
+    );
+}
+
+#[test]
+fn task_notification_wakes_a_blocked_owner_and_rejects_sends_after_exit() {
+    let _serial = test_lock();
+    init_main();
+    let baseline = testing::park_epoch();
+    thread::scope(|scope| {
+        let (publish, target) = mpsc::channel();
+        let (finish, result) = mpsc::channel();
+        let receiver = scope.spawn(move || {
+            init_main();
+            publish
+                .send(TaskNotification::current_sender().unwrap())
+                .unwrap();
+            finish
+                .send(TaskNotification::wait(Some(Duration::from_secs(5))))
+                .unwrap();
+        });
+        let sender = target.recv_timeout(Duration::from_secs(2)).unwrap();
+        wait_for_blocked(baseline + 1);
+        sender.send(17).unwrap();
+        assert_eq!(result.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(17));
+        receiver.join().unwrap();
+        assert_eq!(sender.send(23), Err(TaskNotificationError::Exited));
+    });
+}
+
+#[test]
+fn task_notification_timeout_preserves_value_and_stale_wake_does_not_reach_next_park() {
+    let _serial = test_lock();
+    init_main();
+    const DEADLINE_NS: u64 = 5_000_000_000;
+    struct ExpireOnDrop<'a> {
+        clock: &'a AtomicU64,
+        receiver: thread::Thread,
+    }
+    impl Drop for ExpireOnDrop<'_> {
+        fn drop(&mut self) {
+            // Saturation also expires a deadline the receiver has not armed yet.
+            self.clock.store(i64::MAX as u64, Ordering::Release);
+            self.receiver.unpark();
+        }
+    }
+    let clock = Arc::new(AtomicU64::new(0));
+    let baseline = testing::park_epoch();
+    thread::scope(|scope| {
+        let waiter_clock = Arc::clone(&clock);
+        let (publish, target) = mpsc::channel();
+        let receiver = scope.spawn(move || {
+            init_main();
+            publish
+                .send(TaskNotification::current_sender().unwrap())
+                .unwrap();
+            testing::with_monotonic_clock(waiter_clock, || {
+                let timeout = TaskNotification::wait(Some(Duration::from_nanos(DEADLINE_NS)));
+                let CurrentParkStart::Prepared(mut unrelated) = begin_current_park().unwrap()
+                else {
+                    panic!("unrelated park already notified");
+                };
+                let next_deadline = ax_task::time::MonotonicInstant::from_nanos(DEADLINE_NS)
+                    .unwrap()
+                    .deadline_after(Duration::from_nanos(DEADLINE_NS));
+                unrelated.arm_deadline(next_deadline).unwrap();
+                let unrelated_timed_out = unrelated.commit().unwrap().deadline_expired();
+                let poll = Some(Duration::ZERO);
+                (
+                    timeout,
+                    unrelated_timed_out,
+                    TaskNotification::wait(poll),
+                    TaskNotification::wait(poll),
+                )
+            })
+        });
+        let expiry = ExpireOnDrop {
+            clock: &clock,
+            receiver: receiver.thread().clone(),
+        };
+        let sender = target.recv_timeout(Duration::from_secs(2)).unwrap();
+        wait_for_blocked(baseline + 1);
+        let (published, waiting) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let notifier = scope.spawn(move || {
+            init_main();
+            testing::before_next_exact_wake(move || {
+                published.send(()).unwrap();
+                resume.recv().unwrap();
+            });
+            let baseline = testing::wait_claim_deliveries();
+            let sent = sender.send(71);
+            (sent, testing::wait_claim_deliveries() - baseline)
+        });
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        clock.store(DEADLINE_NS, Ordering::Release);
+        receiver.thread().unpark();
+        wait_for_blocked(baseline + 2);
+        release.send(()).unwrap();
+        let delivery = notifier.join().unwrap();
+        // Release the unrelated park with its timer before joining the receiver.
+        drop(expiry);
+        assert_eq!(delivery, (Ok(()), 0), "stale claim reached unrelated park");
+        assert_eq!(
+            receiver.join().unwrap(),
+            (
+                Err(TaskNotificationError::Timeout),
+                true,
+                Ok(71),
+                Err(TaskNotificationError::Timeout),
+            )
+        );
+    });
 }
 
 #[test]

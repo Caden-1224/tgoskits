@@ -53,9 +53,11 @@ impl ThreadCore {
     }
 
     pub(crate) fn transition_state(&self, next: ThreadState) -> Result<(), TaskError> {
-        self.state.transition(next)?;
         if next == ThreadState::Exited {
+            self.notification.exit(|| self.state.transition(next))?;
             self.reap_signal.mark_exited();
+        } else {
+            self.state.transition(next)?;
         }
         Ok(())
     }

@@ -80,6 +80,7 @@ run_loom() {
 run_qemu() {
     echo "==> qemu layer: QEMU RV32 batch"
     "$root/scripts/riscv32/check-all.sh"
+    "$root/scripts/riscv32/check-qemu-rv32-queue-irq.sh"
 }
 
 run_p4() {

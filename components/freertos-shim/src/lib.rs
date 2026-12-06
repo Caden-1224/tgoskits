@@ -8,6 +8,8 @@
 #![no_std]
 
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 use alloc::{
     boxed::Box,
@@ -79,13 +81,9 @@ static TASKS: Mutex<Vec<Arc<TaskRecord>>> = Mutex::new(Vec::new());
 /// queue. ISR use is not supported.
 pub struct ShimQueue {
     item_size: usize,
-    state: Mutex<QueueState>,
+    state: Mutex<VecDeque<Box<[u8]>>>,
     data: Semaphore,
     space: Semaphore,
-}
-
-struct QueueState {
-    items: VecDeque<Box<[u8]>>,
 }
 
 /// A minimal non-recursive mutex with an owner check on give.
@@ -99,7 +97,8 @@ fn monotonic_now() -> ax_task::time::MonotonicInstant {
 }
 
 fn tick_count() -> TickType {
-    (monotonic_now().as_nanos() / 1_000_000) as TickType
+    const NANOS_PER_TICK: u64 = TICK_MS * 1_000_000;
+    (monotonic_now().as_nanos() / NANOS_PER_TICK) as TickType
 }
 
 fn ticks_to_duration(ticks: TickType) -> Duration {
@@ -314,9 +313,7 @@ pub extern "C" fn xQueueCreate(
     }
     Box::into_raw(Box::new(ShimQueue {
         item_size,
-        state: Mutex::new(QueueState {
-            items: VecDeque::with_capacity(length),
-        }),
+        state: Mutex::new(VecDeque::with_capacity(length)),
         data: Semaphore::new(0),
         space: Semaphore::new(length),
     }))
@@ -351,7 +348,7 @@ pub unsafe extern "C" fn xQueueSend(
             queue.item_size,
         );
     }
-    queue.state.lock().items.push_back(item);
+    queue.state.lock().push_back(item);
     let _ = queue.data.up();
     PD_TRUE
 }
@@ -376,7 +373,7 @@ pub unsafe extern "C" fn xQueueReceive(
     if !wait_for_semaphore(&queue.data, x_ticks_to_wait) {
         return ERR_QUEUE_EMPTY;
     }
-    let item = queue.state.lock().items.pop_front();
+    let item = queue.state.lock().pop_front();
     let Some(item) = item else {
         let _ = queue.data.up();
         return ERR_QUEUE_EMPTY;
@@ -387,17 +384,6 @@ pub unsafe extern "C" fn xQueueReceive(
     }
     let _ = queue.space.up();
     PD_TRUE
-}
-
-/// Returns the number of queued items.
-#[unsafe(no_mangle)]
-pub extern "C" fn uxQueueMessagesWaiting(x_queue: *const ShimQueue) -> UBaseType {
-    if x_queue.is_null() {
-        return 0;
-    }
-    // SAFETY: handles are leaked by `xQueueCreate` and remain valid.
-    let queue = unsafe { &*x_queue };
-    queue.state.lock().items.len() as UBaseType
 }
 
 /// Creates a minimal non-recursive mutex.
@@ -463,4 +449,135 @@ pub unsafe extern "C" fn xSemaphoreGive(x_semaphore: *mut ShimMutex) -> BaseType
     }
     let _ = mutex.semaphore.up();
     PD_TRUE
+}
+
+#[cfg(all(test, feature = "host-test"))]
+mod tests {
+    use std::sync::{Mutex as StdMutex, MutexGuard};
+
+    use super::*;
+
+    static TEST_LOCK: StdMutex<()> = StdMutex::new(());
+
+    fn test_lock() -> MutexGuard<'static, ()> {
+        TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn init() {
+        ax_task::testing::init_current_thread(SchedulePolicy::default())
+            .expect("host-test scheduler context");
+    }
+
+    #[test]
+    fn queue_rejects_invalid_sizes_and_handles_null_points() {
+        let _serial = test_lock();
+        init();
+        assert!(xQueueCreate(0, 4).is_null());
+        assert!(xQueueCreate(1, 0).is_null());
+        assert!(xQueueCreate(MAX_QUEUE_LENGTH as u32 + 1, 4).is_null());
+        assert!(xQueueCreate(1, MAX_QUEUE_ITEM_SIZE as u32 + 1).is_null());
+        let mut value = 1u32;
+        assert_eq!(
+            unsafe { xQueueSend(ptr::null_mut(), &mut value as *mut u32 as *const c_void, 0) },
+            PD_FALSE
+        );
+        assert_eq!(
+            unsafe { xQueueReceive(ptr::null_mut(), &mut value as *mut u32 as *mut c_void, 0) },
+            PD_FALSE
+        );
+    }
+
+    #[test]
+    fn queue_copies_items_and_reports_full_and_empty_timeouts() {
+        let _serial = test_lock();
+        init();
+        let queue = xQueueCreate(1, core::mem::size_of::<u32>() as u32);
+        assert!(!queue.is_null());
+        let first = 0x1234_5678u32;
+        let mut received = 0u32;
+        assert_eq!(
+            unsafe { xQueueSend(queue, &first as *const u32 as *const c_void, 0) },
+            PD_TRUE
+        );
+        assert_eq!(
+            unsafe { xQueueSend(queue, &first as *const u32 as *const c_void, 0) },
+            ERR_QUEUE_FULL
+        );
+        assert_eq!(
+            unsafe { xQueueReceive(queue, &mut received as *mut u32 as *mut c_void, 0) },
+            PD_TRUE
+        );
+        assert_eq!(received, first);
+        assert_eq!(
+            unsafe { xQueueReceive(queue, &mut received as *mut u32 as *mut c_void, 5) },
+            ERR_QUEUE_EMPTY
+        );
+    }
+
+    #[test]
+    fn mutex_enforces_a_single_owner() {
+        let _serial = test_lock();
+        init();
+        let mutex = xSemaphoreCreateMutex();
+        assert!(!mutex.is_null());
+        assert_eq!(unsafe { xSemaphoreTake(mutex, 0) }, PD_TRUE);
+        assert_eq!(unsafe { xSemaphoreTake(mutex, 0) }, PD_FALSE);
+        assert_eq!(unsafe { xSemaphoreGive(mutex) }, PD_TRUE);
+        assert_eq!(unsafe { xSemaphoreGive(mutex) }, PD_FALSE);
+        assert_eq!(unsafe { xSemaphoreTake(ptr::null_mut(), 0) }, PD_FALSE);
+        assert_eq!(unsafe { xSemaphoreGive(ptr::null_mut()) }, PD_FALSE);
+    }
+
+    #[test]
+    fn task_api_rejects_invalid_arguments_and_handles_zero_delay() {
+        let _serial = test_lock();
+        init();
+        let start = xTaskGetTickCount();
+        assert!(xTaskGetCurrentTaskHandle().is_null());
+        assert_eq!(
+            unsafe {
+                xTaskCreate(
+                    None,
+                    c"bad".as_ptr(),
+                    1024,
+                    ptr::null_mut(),
+                    1,
+                    ptr::null_mut(),
+                )
+            },
+            PD_FALSE
+        );
+        assert_eq!(
+            unsafe {
+                xTaskCreate(
+                    Some(dummy_task),
+                    c"bad".as_ptr(),
+                    0,
+                    ptr::null_mut(),
+                    1,
+                    ptr::null_mut(),
+                )
+            },
+            PD_FALSE
+        );
+        assert_eq!(
+            unsafe {
+                xTaskCreate(
+                    Some(dummy_task),
+                    c"bad".as_ptr(),
+                    1024,
+                    ptr::null_mut(),
+                    MAX_PRIORITIES,
+                    ptr::null_mut(),
+                )
+            },
+            PD_FALSE
+        );
+        vTaskDelay(0);
+        assert!(xTaskGetTickCount() >= start);
+    }
+
+    unsafe extern "C" fn dummy_task(_: *mut c_void) {}
 }

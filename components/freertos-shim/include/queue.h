@@ -15,8 +15,6 @@ BaseType_t xQueueSend( QueueHandle_t xQueue,
 BaseType_t xQueueReceive( QueueHandle_t xQueue,
                           void * const pvBuffer,
                           TickType_t xTicksToWait );
-UBaseType_t uxQueueMessagesWaiting( const QueueHandle_t xQueue );
-
 #ifdef __cplusplus
 }
 #endif

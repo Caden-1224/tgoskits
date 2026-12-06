@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-click regression for the RTOS project's verification layers.
 #
-#   host  ax-task / ax-runtime host suites, text model and UART parser tests
+#   host  ax-task / freertos-shim / ax-runtime host suites, text model and UART parser tests
 #   build compile the ESP32-P4 model demo for riscv32imac (no hardware)
 #   loom  ax-task inline loom models + queue ISR loom model
 #   qemu  every QEMU RV32 bare-metal and ArceOS check
@@ -32,7 +32,7 @@ usage() {
     cat >&2 <<'EOF'
 Usage: scripts/test/project-rtos-matrix.sh [host|build|loom|qemu|p4|all]...
 
-  host  host-test semantics (ax-task, ax-runtime, text model, P4 UART parser)
+  host  host-test semantics (ax-task, freertos-shim, ax-runtime, text model, P4 UART parser)
   build compile the ESP32-P4 model demo for riscv32imac (no hardware)
   loom  loom protocol models (ax-task lib filter + queue_isr_loom)
   qemu  QEMU RV32 boot, trap, context-switch and ArceOS checks
@@ -49,6 +49,8 @@ EOF
 run_host() {
     echo "==> host layer: ax-task host suite"
     "$root/scripts/test/ax-task-host-suite.sh"
+    echo "==> host layer: freertos-shim host suite"
+    cargo test -p freertos-shim --features host-test --lib
     echo "==> host layer: ax-runtime host suite"
     cargo test -p ax-runtime --features host-test
     echo "==> host layer: text intent model golden tests"

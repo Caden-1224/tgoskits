@@ -11,7 +11,7 @@
 ## 已实现的 ABI 子集
 
 - 任务：`xTaskCreate`、`vTaskDelay`、`vTaskDelayUntil`、`xTaskGetTickCount`、`xTaskGetCurrentTaskHandle`、`pcTaskGetName`、`vTaskStartScheduler`。
-- 队列：`xQueueCreate`、`xQueueSend`、`xQueueReceive`、`uxQueueMessagesWaiting`。
+- 队列：`xQueueCreate`、`xQueueSend`、`xQueueReceive`。
 - 互斥量：`xSemaphoreCreateMutex`、`xSemaphoreTake`、`xSemaphoreGive`。
 - 类型与返回值：`TickType_t` 为 `u32`，`BaseType_t` 为 `i32`；`pdPASS`/`pdTRUE` 为 `1`，`pdFAIL`/`pdFALSE` 为 `0`，`errQUEUE_FULL`/`errQUEUE_EMPTY` 为 `0`。
 
@@ -37,7 +37,7 @@
 
 ```sh
 # 只构建默认 Rust 路径，不编译 C demo
-cargo build -p qemu-rv32-freertos --target riscv32imac-unknown-none-elf
+cargo xtask arceos build --package qemu-rv32-freertos --preset qemu-riscv32
 
 # 编译并运行上游 demo、互斥量探针和边界探针
 ./scripts/riscv32/check-qemu-rv32-freertos.sh

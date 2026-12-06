@@ -82,6 +82,8 @@ void freertos_probe_boundaries(void)
 
     if (xQueueCreate(0, sizeof(value)) != NULL
         || xQueueCreate(1, 0) != NULL
+        || xQueueCreate(1025, sizeof(value)) != NULL
+        || xQueueCreate(1, 4097) != NULL
         || xQueueSend(NULL, &value, 0) != pdFALSE
         || xQueueReceive(NULL, &received, 0) != pdFALSE
         || xSemaphoreTake(NULL, 0) != pdFALSE
@@ -104,7 +106,9 @@ void freertos_probe_boundaries(void)
     }
     if (xQueueSend(queue, &value, 0) != pdPASS
         || xQueueSend(queue, &value, 0) != errQUEUE_FULL
-        || xQueueSend(queue, &value, 5) != errQUEUE_FULL) {
+        || xQueueSend(queue, &value, 5) != errQUEUE_FULL
+        || xQueueSend(queue, NULL, 0) != pdFALSE
+        || xQueueReceive(queue, NULL, 0) != pdFALSE) {
         vSendString("FREERTOS_BOUNDARY_FAIL queue full timeout");
         return;
     }

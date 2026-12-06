@@ -5,5 +5,9 @@ edition.workspace = true
 publish = false
 description = "Minimal FreeRTOS C ABI over ArceOS Rust task primitives"
 
+[features]
+default = []
+host-test = ["ax-task/host-test"]
+
 [dependencies]
-ax-task = { path = "../ax-task", default-features = false }
+ax-task = { workspace = true }

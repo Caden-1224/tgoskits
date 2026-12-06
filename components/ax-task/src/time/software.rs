@@ -151,7 +151,8 @@ impl SoftwareTimer {
     ///
     /// The callback and configured mode are retained, so [`Self::reset`] can
     /// restart the timer. A callback already executing is allowed to finish but
-    /// is prevented from rearming.
+    /// is prevented from rearming; calling this from that callback returns
+    /// `Ok(true)` because the arm was still active when it ran.
     ///
     /// # Errors
     ///
@@ -230,27 +231,25 @@ impl Inner {
         let service_callback: RestartableKernelTimerCallback =
             Box::new(move |expired_at| callback_for_service.expire(arm_id, expired_at));
 
+        let old = {
+            let mut state = self.state.lock();
+            state.active = false;
+            state.deadline = None;
+            state.handle.take()
+        };
+        if let Some(old) = old {
+            (self.cancel_backend)(old)?;
+        }
+
+        let handle = (self.arm_backend)(deadline, service_callback)?;
         let mut state = self.state.lock();
-        if let Some(old) = state.handle.take() {
-            if let Err(error) = (self.cancel_backend)(old) {
-                state.handle = Some(old);
-                return Err(error);
-            }
-        }
-        state.active = false;
-        state.deadline = None;
-        match (self.arm_backend)(deadline, service_callback) {
-            Ok(handle) => {
-                state.mode = Some(mode);
-                state.callback = Some(callback);
-                state.active = true;
-                state.arm_id = arm_id;
-                state.handle = Some(handle);
-                state.deadline = Some(deadline);
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
+        state.mode = Some(mode);
+        state.callback = Some(callback);
+        state.active = true;
+        state.arm_id = arm_id;
+        state.handle = Some(handle);
+        state.deadline = Some(deadline);
+        Ok(())
     }
 
     fn expire(self: &Arc<Self>, arm_id: u64, expired_at: MonotonicInstant) -> KernelTimerAction {
@@ -266,16 +265,14 @@ impl Inner {
                 return KernelTimerAction::Complete;
             };
             match state.mode {
-                Some(Mode::OneShot { .. }) => {
-                    state.active = false;
-                    state.handle = None;
-                    state.deadline = None;
-                    (callback, None)
-                }
+                Some(Mode::OneShot { .. }) => (callback, None),
                 Some(Mode::Periodic { period }) => {
-                    let next = next_period(expired_at, period);
-                    state.deadline = Some(next);
-                    (callback, Some(next))
+                    let provisional = match state.deadline {
+                        Some(previous) => previous.deadline_after(period),
+                        None => expired_at.deadline_after(period),
+                    };
+                    state.deadline = Some(provisional);
+                    (callback, Some((provisional, period)))
                 }
                 None => {
                     state.active = false;
@@ -288,27 +285,30 @@ impl Inner {
 
         callback();
 
-        if let Some(next) = next {
-            let state = self.state.lock();
-            if state.active && state.arm_id == arm_id && state.deadline == Some(next) {
+        let mut state = self.state.lock();
+        if let Some((provisional, period)) = next {
+            if state.active && state.arm_id == arm_id && state.deadline == Some(provisional) {
+                let now = task_runtime::monotonic_now();
+                let next = if now.reached(provisional) {
+                    now.deadline_after(period)
+                } else {
+                    provisional
+                };
+                state.deadline = Some(next);
                 return KernelTimerAction::Rearm(next);
             }
+            return KernelTimerAction::Complete;
+        }
+        if state.active && state.arm_id == arm_id {
+            state.active = false;
+            state.handle = None;
+            state.deadline = None;
         }
         KernelTimerAction::Complete
     }
 }
 
-fn next_period(expired_at: MonotonicInstant, period: Duration) -> MonotonicDeadline {
-    let nominal = expired_at.deadline_after(period);
-    let now = task_runtime::monotonic_now();
-    if now.reached(nominal) {
-        now.deadline_after(period)
-    } else {
-        nominal
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, feature = "host-test"))]
 mod tests {
     use core::num::NonZeroU64;
     use std::{
@@ -561,9 +561,54 @@ mod tests {
             assert_eq!(armed_callbacks(), 1);
             assert_eq!(
                 fire(1, 1_020),
-                KernelTimerAction::Rearm(MonotonicDeadline::from_nanos(1_030).expect("deadline"))
+                KernelTimerAction::Rearm(MonotonicDeadline::from_nanos(1_020).expect("deadline"))
             );
             assert_eq!(calls.load(Ordering::Relaxed), 2);
+        });
+    }
+
+    #[test]
+    fn periodic_rearm_uses_previous_deadline_and_never_returns_a_past_deadline() {
+        let _serial = test_lock();
+        let now = clock(1_000);
+        testing::with_monotonic_clock(now.clone(), || {
+            let timer = timer_with_backend();
+            let callback_clock = Arc::clone(&now);
+            timer
+                .start_periodic(
+                    Duration::from_nanos(10),
+                    Arc::new(move || {
+                        // Simulate a callback that overruns several periods.
+                        callback_clock.store(1_085, Ordering::Release);
+                    }),
+                )
+                .expect("periodic registration");
+            assert_eq!(
+                fire(0, 1_010),
+                KernelTimerAction::Rearm(MonotonicDeadline::from_nanos(1_095).expect("deadline"))
+            );
+        });
+    }
+
+    #[test]
+    fn one_shot_callback_can_stop_and_sees_an_active_arm() {
+        let _serial = test_lock();
+        let now = clock(1_000);
+        testing::with_monotonic_clock(now, || {
+            let timer = timer_with_backend();
+            let stop_timer = timer.clone();
+            timer
+                .start_once(
+                    Duration::from_nanos(10),
+                    Arc::new(move || {
+                        assert!(stop_timer.is_active());
+                        assert_eq!(stop_timer.stop(), Ok(true));
+                    }),
+                )
+                .expect("one-shot registration");
+            assert_eq!(fire(0, 1_010), KernelTimerAction::Complete);
+            assert!(!timer.is_active());
+            assert_eq!(armed_callbacks(), 0);
         });
     }
 

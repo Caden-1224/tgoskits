@@ -76,6 +76,17 @@ impl MonotonicDeadline {
         Self(deadline.as_secs() * NANOS_PER_SECOND + u64::from(deadline.subsec_nanos()))
     }
 
+    /// Adds one relative period with Linux `ktime_add_safe()` saturation.
+    pub fn deadline_after(self, timeout: core::time::Duration) -> MonotonicDeadline {
+        let timeout_ns = timeout.as_nanos();
+        let sum = self.0 as u128 + timeout_ns;
+        if sum >= KTIME_MAX_NANOS as u128 {
+            MonotonicDeadline(KTIME_MAX_NANOS)
+        } else {
+            MonotonicDeadline(sum as u64)
+        }
+    }
+
     /// Returns the absolute deadline in nanoseconds.
     pub const fn as_nanos(self) -> u64 {
         self.0
@@ -231,6 +242,12 @@ mod monotonic_time_tests {
         assert!(MonotonicDeadline::from_nanos(KTIME_MAX_NANOS + 1).is_none());
         assert_eq!(
             MonotonicDeadline::from_duration(core::time::Duration::MAX),
+            MonotonicDeadline::from_nanos(KTIME_MAX_NANOS).unwrap()
+        );
+        assert_eq!(
+            MonotonicDeadline::from_nanos(KTIME_MAX_NANOS - 5)
+                .unwrap()
+                .deadline_after(core::time::Duration::from_nanos(10)),
             MonotonicDeadline::from_nanos(KTIME_MAX_NANOS).unwrap()
         );
         let now = MonotonicInstant::from_nanos(KTIME_MAX_NANOS - 2).unwrap();

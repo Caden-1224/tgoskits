@@ -34,8 +34,10 @@ fn run_one_shot(main_task: u64) {
     let done = Arc::new(EventGroup::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
     let callback_task = Arc::new(AtomicU64::new(0));
+    let callback_fifo = Arc::new(AtomicU32::new(0));
     let callback_calls = Arc::clone(&calls);
     let callback_task_id = Arc::clone(&callback_task);
+    let callback_service_priority = Arc::clone(&callback_fifo);
     let callback_done = Arc::clone(&done);
     timer
         .start_once(
@@ -43,6 +45,13 @@ fn run_one_shot(main_task: u64) {
             Arc::new(move || {
                 callback_calls.fetch_add(1, Ordering::Relaxed);
                 callback_task_id.store(current_task_id(), Ordering::Release);
+                callback_service_priority.store(
+                    match thread::get_current_policy() {
+                        Ok(thread::SchedPolicy::Fifo { priority }) => u32::from(priority),
+                        _ => 0,
+                    },
+                    Ordering::Release,
+                );
                 callback_done.set(1);
             }),
         )
@@ -50,9 +59,9 @@ fn run_one_shot(main_task: u64) {
     assert!(timer.is_active(), "one-shot must be active after start");
     wait(&done, Duration::from_secs(1));
     assert_eq!(calls.load(Ordering::Acquire), 1);
+    thread::sleep(Duration::from_millis(60));
     assert!(!timer.is_active(), "one-shot must be inactive after expiry");
     assert_eq!(timer.deadline(), None);
-    thread::sleep(Duration::from_millis(60));
     assert_eq!(
         calls.load(Ordering::Acquire),
         1,
@@ -63,7 +72,15 @@ fn run_one_shot(main_task: u64) {
         callback_task, main_task,
         "software-timer callback must run in the timer service task"
     );
-    println!("TIMER_ONESHOT_OK main_task={main_task} callback_task={callback_task} calls=1");
+    let callback_fifo = callback_fifo.load(Ordering::Acquire);
+    assert_eq!(
+        callback_fifo, 1,
+        "software-timer callback must run in the ktimers FIFO-1 service task"
+    );
+    println!(
+        "TIMER_ONESHOT_OK main_task={main_task} callback_task={callback_task} \
+         callback_fifo={callback_fifo} calls=1"
+    );
 }
 
 fn run_periodic(main_task: u64) {
@@ -88,12 +105,12 @@ fn run_periodic(main_task: u64) {
     assert!(stopped >= 2, "periodic timer must fire repeatedly");
     assert!(!timer.is_active());
     thread::sleep(Duration::from_millis(40));
-    assert_eq!(
-        calls.load(Ordering::Acquire),
-        stopped,
-        "stopped timer must not fire again"
+    let after_stop = calls.load(Ordering::Acquire);
+    assert_eq!(after_stop, stopped, "stopped timer must not fire again");
+    println!(
+        "TIMER_PERIODIC_OK main_task={main_task} calls={stopped} stopped_calls={after_stop} \
+         stop_suppressed=true"
     );
-    println!("TIMER_PERIODIC_OK main_task={main_task} calls={stopped} stopped_calls={stopped}");
 }
 
 fn run_reset() {
@@ -120,6 +137,7 @@ fn run_reset() {
         "reset must discard the old deadline"
     );
     wait(&done, Duration::from_secs(1));
+    thread::sleep(Duration::from_millis(20));
     assert_eq!(fired.load(Ordering::Acquire), 1);
     assert!(!timer.is_active());
     println!("TIMER_RESET_OK discarded_old_deadline=true");
@@ -146,6 +164,69 @@ fn run_drop() {
     println!("TIMER_DROP_OK fired_after_handle_drop=true");
 }
 
+fn run_stop_while_callback_runs() {
+    let timer = SoftwareTimer::new();
+    let entered = Arc::new(EventGroup::new(0));
+    let release = Arc::new(EventGroup::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let callback_entered = Arc::clone(&entered);
+    let callback_release = Arc::clone(&release);
+    let callback_calls = Arc::clone(&calls);
+    timer
+        .start_periodic(
+            Duration::from_millis(10),
+            Arc::new(move || {
+                callback_calls.fetch_add(1, Ordering::Relaxed);
+                callback_entered.set(1);
+                wait(&callback_release, Duration::from_secs(1));
+            }),
+        )
+        .expect("start periodic timer");
+    wait(&entered, Duration::from_secs(1));
+    assert!(
+        timer.stop().expect("stop running callback"),
+        "stop must report the executing arm"
+    );
+    release.set(1);
+    thread::sleep(Duration::from_millis(40));
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+    assert!(!timer.is_active());
+    println!("TIMER_STOP_RUNNING_OK calls=1 stopped_running_callback=true");
+}
+
+fn run_periodic_drop() {
+    let timer = SoftwareTimer::new();
+    let done = Arc::new(EventGroup::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let callback_calls = Arc::clone(&calls);
+    let callback_done = Arc::clone(&done);
+    timer
+        .start_periodic(
+            Duration::from_millis(10),
+            Arc::new(move || {
+                let count = callback_calls.fetch_add(1, Ordering::Relaxed) + 1;
+                if count >= 2 {
+                    callback_done.set(1);
+                }
+            }),
+        )
+        .expect("start periodic timer before drop");
+    drop(timer);
+    wait(&done, Duration::from_secs(1));
+    let before = calls.load(Ordering::Acquire);
+    thread::sleep(Duration::from_millis(30));
+    let after = calls.load(Ordering::Acquire);
+    assert!(before >= 2);
+    assert!(
+        after > before,
+        "dropping the last handle must not cancel a periodic timer"
+    );
+    println!(
+        "TIMER_PERIODIC_DROP_OK fired_after_handle_drop=true calls_before={before} \
+         calls_after={after}"
+    );
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
     thread::set_current_policy(ax_std::thread::SchedPolicy::Fifo {
@@ -156,7 +237,9 @@ pub extern "C" fn main() {
 
     run_one_shot(main_task);
     run_periodic(main_task);
+    run_stop_while_callback_runs();
     run_reset();
     run_drop();
+    run_periodic_drop();
     println!("QEMU_RV32_TIMER_OK");
 }

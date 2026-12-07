@@ -7,7 +7,11 @@ use crate::{
     runtime::{config::DEFAULT_RR_QUANTUM_NS, lock::IrqTicketLock},
     sched::{
         SchedulerTimestamp,
-        algorithm::{SCHEDULER_TIME_HALF_RANGE, scheduler_time_cmp},
+        algorithm::{
+            SCHEDULER_TIME_HALF_RANGE,
+            rt_priority::{LINUX_RT_PRIORITY_LEVELS, RT_PRIORITY_LEVELS},
+            scheduler_time_cmp,
+        },
     },
     thread::TaskError,
 };
@@ -55,7 +59,7 @@ pub struct RtPriority(u8);
 impl RtPriority {
     /// Validates and creates a real-time priority.
     pub const fn new(value: u8) -> Result<Self, TaskError> {
-        if value >= 1 && value <= 99 {
+        if value >= 1 && (value as usize) <= LINUX_RT_PRIORITY_LEVELS {
             Ok(Self(value))
         } else {
             Err(TaskError::InvalidRtPriority(value))
@@ -243,8 +247,13 @@ impl SchedulePolicy {
         }
     }
 
-    /// Validates policy fields that remain directly constructible through enum variants.
+    /// Validates directly constructible fields and the configured RT priority ceiling.
     pub const fn validate(self) -> Result<(), TaskError> {
+        if let Some(priority) = self.rt_priority()
+            && priority.get() as usize > RT_PRIORITY_LEVELS
+        {
+            return Err(TaskError::InvalidRtPriority(priority.get()));
+        }
         match self {
             Self::RoundRobin { quantum_ns: 0, .. } => Err(TaskError::InvalidRoundRobinQuantum),
             _ => Ok(()),

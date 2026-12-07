@@ -29,7 +29,7 @@ pub enum TaskError {
     /// A task-system configuration field is internally inconsistent.
     #[error("invalid task-system configuration")]
     InvalidConfiguration,
-    /// The requested CPU count is zero or cannot be represented.
+    /// The configured scheduler does not support the requested CPU count.
     #[error("invalid CPU count: {0}")]
     InvalidCpuCount(usize),
     /// A CPU identifier is outside the configured topology.
@@ -61,7 +61,7 @@ pub enum TaskError {
     /// A nice value is outside `-20..=19`.
     #[error("invalid nice value: {0}")]
     InvalidNice(i8),
-    /// An RT priority is outside `1..=99`.
+    /// An RT priority is outside the supported range.
     #[error("invalid real-time priority: {0}")]
     InvalidRtPriority(u8),
     /// A round-robin quantum is zero.

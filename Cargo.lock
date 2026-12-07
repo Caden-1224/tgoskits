@@ -7338,6 +7338,7 @@ dependencies = [
 name = "rtos-perf"
 version = "0.1.0"
 dependencies = [
+ "ax-runtime",
  "ax-std",
 ]
 

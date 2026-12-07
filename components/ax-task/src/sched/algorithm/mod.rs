@@ -8,7 +8,7 @@ mod fair_queue;
 mod hrtick;
 mod queue;
 mod rt;
-mod rt_priority;
+pub(super) mod rt_priority;
 
 pub(crate) use admission::*;
 pub use clock::*;

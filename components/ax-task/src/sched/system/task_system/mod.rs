@@ -87,6 +87,7 @@ use crate::{
         algorithm::{
             ActiveSchedulingState, DeadlineAdmission, EnqueueReason, PickedThread, QueuedThread,
             QueuedThreadSnapshot, RqTaskMetadata, SchedulingEntity,
+            rt_priority::COMPACT_RT_PRIORITIES,
         },
         system::{
             CpuRemotePublication, SchedulerDeadlineDerivationSource, SchedulerPolicyRef,
@@ -303,7 +304,8 @@ impl TaskSystem {
     /// # Errors
     ///
     /// Returns [`TaskError::InvalidCpuCount`] for an empty or unrepresentable
-    /// topology and [`TaskError::InvalidConfiguration`] for inconsistent fixed
+    /// topology, or a multi-CPU topology with compact RT priorities.
+    /// Returns [`TaskError::InvalidConfiguration`] for inconsistent fixed
     /// capacities or bandwidth values.
     pub fn new(config: TaskSystemConfig) -> Result<Self, TaskError> {
         Self::create(config, |_| 1024)
@@ -370,7 +372,10 @@ impl TaskSystem {
 }
 
 fn validate_config(config: TaskSystemConfig) -> Result<(), TaskError> {
-    if config.cpu_count() == 0 || config.cpu_count() > u32::MAX as usize {
+    if config.cpu_count() == 0
+        || config.cpu_count() > u32::MAX as usize
+        || (COMPACT_RT_PRIORITIES && config.cpu_count() != 1)
+    {
         return Err(TaskError::InvalidCpuCount(config.cpu_count()));
     }
     if config.deadline_cap_percent() == 0

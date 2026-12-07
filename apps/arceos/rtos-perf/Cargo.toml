@@ -8,9 +8,16 @@ publish = false
 default = ["arceos-bare"]
 arceos-bare = ["ax-std/arceos-bare"]
 esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
+fixed-sched-probe = [
+  "arceos-bare",
+  "dep:ax-runtime",
+  "ax-runtime/idle-clockevent-probe",
+  "ax-runtime/scheduler-tick-pause",
+]
 
 [[package.metadata.clippy.configurations]]
 name = "qemu-riscv32"
+features = ["fixed-sched-probe"]
 target = "riscv32imac-unknown-none-elf"
 
 [[package.metadata.clippy.configurations]]
@@ -19,4 +26,5 @@ features = ["esp32p4"]
 target = "riscv32imac-unknown-none-elf"
 
 [dependencies]
+ax-runtime = { workspace = true, optional = true, default-features = false }
 ax-std = { workspace = true, default-features = false }

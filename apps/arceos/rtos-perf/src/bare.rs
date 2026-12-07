@@ -2,6 +2,9 @@
 
 use core::{arch::asm, hint::black_box};
 
+#[cfg(feature = "fixed-sched-probe")]
+mod fixed_sched_probe;
+
 use ax_std::{
     os::arceos::api::time::ax_monotonic_time,
     println,
@@ -198,6 +201,11 @@ fn frame_diff() {
 fn main() {
     // SAFETY: This standalone M-mode benchmark requires an advancing mcycle counter.
     unsafe { asm!("csrci mcountinhibit, 1", options(nostack)) };
+    #[cfg(feature = "fixed-sched-probe")]
+    if fixed_sched_probe::run() < 11 {
+        println!("RTOS_PERF_SKIPPED: benchmark needs FIFO priority 11");
+        return;
+    }
     thread::set_current_policy(SchedPolicy::Fifo { priority: 10 }).unwrap();
     let environment = if cfg!(feature = "esp32p4") {
         "p4"

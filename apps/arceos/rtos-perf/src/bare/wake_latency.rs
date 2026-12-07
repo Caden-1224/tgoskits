@@ -5,17 +5,44 @@ use ax_std::{println, thread, time::Duration, vec};
 
 use super::{WAKE_SAMPLES, ax_monotonic_time, now_ns, report_sorted};
 
+// Leave enough lead time for the P4 to finish arming the sleep before expiry.
+const SLEEP_LEAD: Duration = Duration::from_millis(12);
+
+#[derive(Clone, Copy, Default)]
+struct WakeSample {
+    deadline: u64,
+    irq: u64,
+    ready: u64,
+    scheduler: u64,
+    switch_tail: u64,
+    resume: u64,
+}
+
+impl WakeSample {
+    fn is_ordered(self) -> bool {
+        // A periodic IRQ can enter just before the deadline and cross it before
+        // the scheduler services timers. Readiness and return must not be early.
+        self.irq != 0
+            && self.deadline <= self.ready
+            && self.irq <= self.ready
+            && self.ready <= self.scheduler
+            && self.scheduler <= self.switch_tail
+            && self.switch_tail <= self.resume
+    }
+}
+
 #[inline(never)]
 pub(super) fn run() {
     let wakee = thread::current().id().as_u64().get();
     assert_eq!(thread::available_parallelism().unwrap().get(), 1);
     let mut control = vec![0; WAKE_SAMPLES];
-    let mut traced = vec![[0; 4]; WAKE_SAMPLES];
-    let mut profiled = vec![([0; 4], wake_lock::LockTiming::default()); WAKE_SAMPLES];
+    let mut traced = vec![WakeSample::default(); WAKE_SAMPLES];
+    let mut profiled =
+        vec![(WakeSample::default(), wake_lock::LockTiming::default()); WAKE_SAMPLES];
     for ((control, traced), (profiled, locks)) in
         control.iter_mut().zip(&mut traced).zip(&mut profiled)
     {
-        let deadline = ax_monotonic_time() + Duration::from_millis(4);
+        let deadline = ax_monotonic_time() + SLEEP_LEAD;
         thread::sleep_until(deadline);
         *control = now_ns() - deadline.as_nanos() as u64;
 
@@ -25,16 +52,32 @@ pub(super) fn run() {
         *locks = wake_lock::finish();
     }
 
-    for (i, [deadline, irq, ready, resume]) in traced.iter().copied().enumerate() {
+    for (i, sample) in traced.iter().copied().enumerate() {
+        let WakeSample {
+            deadline,
+            irq,
+            ready,
+            scheduler,
+            switch_tail,
+            resume,
+        } = sample;
         println!(
-            "WAKE_SAMPLE trace {} {deadline} {irq} {ready} {resume}",
+            "WAKE_SAMPLE trace {} {deadline} {irq} {ready} {scheduler} {switch_tail} {resume}",
             i + 1
         );
     }
     for (i, late) in control.iter().enumerate() {
         println!("WAKE_CONTROL {} {late}", i + 1);
     }
-    for (i, ([d, irq, q, r], locks)) in profiled.into_iter().enumerate() {
+    for (i, (sample, locks)) in profiled.iter().copied().enumerate() {
+        let WakeSample {
+            deadline,
+            irq,
+            ready,
+            scheduler,
+            switch_tail,
+            resume,
+        } = sample;
         let wake_lock::LockTiming {
             locks,
             contended,
@@ -43,34 +86,41 @@ pub(super) fn run() {
             task_irq_max,
             hard_irq_max,
         } = locks;
-        assert!(valid_sample([d, irq, q, r]), "invalid profiled sample {i}");
         println!(
-            "WAKE_LOCK {} {d} {irq} {q} {r} {locks} {contended} {wait_max} {hold_max} \
-             {task_irq_max} {hard_irq_max}",
+            "WAKE_LOCK {} {deadline} {irq} {ready} {scheduler} {switch_tail} {resume} {locks} \
+             {contended} {wait_max} {hold_max} {task_irq_max} {hard_irq_max}",
             i + 1
         );
     }
-    assert!(traced.iter().copied().all(valid_sample));
+    assert!(
+        traced.iter().copied().all(WakeSample::is_ordered),
+        "incomplete trace samples"
+    );
+    assert!(
+        profiled.iter().all(|(sample, _)| sample.is_ordered()),
+        "incomplete lock-profile samples"
+    );
     let mut latencies: ax_std::vec::Vec<_> =
         control.iter().map(|&ns| ns.try_into().unwrap()).collect();
     report_sorted("deadline_to_resume_control", "ns", &mut latencies);
-    for (latency, [d, _, _, r]) in latencies.iter_mut().zip(traced) {
-        *latency = (r - d).try_into().unwrap();
+    for (latency, sample) in latencies.iter_mut().zip(traced) {
+        *latency = (sample.resume - sample.deadline).try_into().unwrap();
     }
     report_sorted("deadline_to_resume", "ns", &mut latencies);
 }
 
-fn valid_sample([deadline, irq, ready, resume]: [u64; 4]) -> bool {
-    // A periodic IRQ can enter just before the deadline and cross it before
-    // the scheduler services timers. Readiness and return must not be early.
-    irq != 0 && deadline <= ready && irq <= ready && ready <= resume
-}
-
-fn traced_sleep(wakee: u64) -> [u64; 4] {
+fn traced_sleep(wakee: u64) -> WakeSample {
     wake_latency::arm(wakee);
-    let deadline = ax_monotonic_time() + Duration::from_millis(4);
+    let deadline = ax_monotonic_time() + SLEEP_LEAD;
     thread::sleep_until(deadline);
     let resume = now_ns();
-    let (irq, ready) = wake_latency::finish();
-    [deadline.as_nanos() as u64, irq, ready, resume]
+    let [irq, ready, scheduler, switch_tail] = wake_latency::finish();
+    WakeSample {
+        deadline: deadline.as_nanos() as u64,
+        irq,
+        ready,
+        scheduler,
+        switch_tail,
+        resume,
+    }
 }

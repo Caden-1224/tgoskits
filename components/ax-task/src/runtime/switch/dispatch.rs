@@ -64,6 +64,14 @@ pub unsafe fn schedule_current_cpu_from_irq_guard_exit() -> Result<SchedulerOutc
 fn schedule_current_cpu_with_entry(
     mut entry: RuntimeSchedulerEntry,
 ) -> Result<SchedulerOutcome, TaskError> {
+    // Idle restores the periodic tick before scheduling, so a timer wake
+    // need not enter this function via the IRQ-return continuation.
+    #[cfg(all(
+        feature = "wake-latency-probe",
+        target_arch = "riscv32",
+        target_os = "none"
+    ))]
+    crate::diagnostics::wake_latency::record_scheduler_entry();
     let original_entry = entry;
     loop {
         let request_scope = scheduler_request_scope(entry, original_entry);

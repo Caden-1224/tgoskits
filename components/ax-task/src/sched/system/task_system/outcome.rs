@@ -43,6 +43,12 @@ impl YieldOutcome {
 pub struct SwitchInCompletion {
     hook: Option<SwitchInHook>,
     trace_wake: Option<fn()>,
+    #[cfg(all(
+        feature = "wake-latency-probe",
+        target_arch = "riscv32",
+        target_os = "none"
+    ))]
+    incoming: Option<ThreadId>,
 }
 
 struct SwitchInHook {
@@ -56,6 +62,12 @@ impl SwitchInCompletion {
     pub(crate) const NONE: Self = Self {
         hook: None,
         trace_wake: None,
+        #[cfg(all(
+            feature = "wake-latency-probe",
+            target_arch = "riscv32",
+            target_os = "none"
+        ))]
+        incoming: None,
     };
 
     #[inline(always)]
@@ -76,6 +88,14 @@ impl SwitchInCompletion {
             });
         }
         self.trace_wake = trace_wake;
+        #[cfg(all(
+            feature = "wake-latency-probe",
+            target_arch = "riscv32",
+            target_os = "none"
+        ))]
+        {
+            self.incoming = Some(core.id());
+        }
     }
 
     #[doc(hidden)]
@@ -100,6 +120,14 @@ impl SwitchInCompletion {
         // its service thread without recursively acquiring the outgoing rq.
         if let Some(wake) = self.trace_wake {
             wake();
+        }
+        #[cfg(all(
+            feature = "wake-latency-probe",
+            target_arch = "riscv32",
+            target_os = "none"
+        ))]
+        if let Some(incoming) = self.incoming {
+            crate::diagnostics::wake_latency::record_switch_tail(incoming);
         }
     }
 }

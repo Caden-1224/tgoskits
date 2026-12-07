@@ -8,6 +8,7 @@ publish = false
 default = ["arceos-bare"]
 arceos-bare = ["ax-std/arceos-bare"]
 esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
+wake-latency-probe = ["arceos-bare", "dep:ax-runtime", "ax-runtime/wake-latency-probe"]
 fixed-sched-probe = [
   "arceos-bare",
   "dep:ax-runtime",
@@ -17,12 +18,12 @@ fixed-sched-probe = [
 
 [[package.metadata.clippy.configurations]]
 name = "qemu-riscv32"
-features = ["fixed-sched-probe"]
+features = ["fixed-sched-probe", "wake-latency-probe"]
 target = "riscv32imac-unknown-none-elf"
 
 [[package.metadata.clippy.configurations]]
 name = "esp32p4"
-features = ["esp32p4"]
+features = ["esp32p4", "wake-latency-probe"]
 target = "riscv32imac-unknown-none-elf"
 
 [dependencies]

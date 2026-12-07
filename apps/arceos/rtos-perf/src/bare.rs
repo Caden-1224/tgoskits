@@ -4,6 +4,8 @@ use core::{arch::asm, hint::black_box};
 
 #[cfg(feature = "fixed-sched-probe")]
 mod fixed_sched_probe;
+#[cfg(feature = "wake-latency-probe")]
+mod wake_latency;
 
 use ax_std::{
     os::arceos::api::time::ax_monotonic_time,
@@ -226,9 +228,16 @@ fn main() {
         assert!(hz > 0);
         println!("PERF_CLOCK source=systimer cpu_hz={hz}");
     }
-    measure_fifo_yield_handoff();
-    deadline_wake();
-    queue();
-    frame_diff();
+    // This opt-in workload only measures sleeps. The stock handoff benchmark
+    // keeps a 40 KiB sample buffer, too large alongside the P4 probe image.
+    if cfg!(feature = "wake-latency-probe") {
+        #[cfg(feature = "wake-latency-probe")]
+        wake_latency::run();
+    } else {
+        measure_fifo_yield_handoff();
+        deadline_wake();
+        queue();
+        frame_diff();
+    }
     println!("RTOS_PERF_OK env={environment}");
 }

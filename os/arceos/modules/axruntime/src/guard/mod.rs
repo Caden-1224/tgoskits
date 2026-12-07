@@ -191,6 +191,14 @@ pub(crate) fn in_atomic_context() -> bool {
 pub(crate) fn enter_irq() {
     let outer_irqs_enabled = ax_cpu::interrupt::irqs_enabled();
     ax_cpu::interrupt::disable_irqs();
+    #[cfg(all(
+        feature = "wake-latency-probe",
+        target_arch = "riscv32",
+        target_os = "none"
+    ))]
+    if outer_irqs_enabled {
+        ax_task::diagnostics::wake_lock::task_irq_begin();
+    }
 
     with_guard_state_mut(|state| state.enter_irq(outer_irqs_enabled));
 }
@@ -234,8 +242,18 @@ pub(crate) fn exit_irq(owner: &'static str) {
     }
 
     if restore_irqs {
-        ax_cpu::interrupt::enable_irqs();
+        restore_task_irqs();
     }
+}
+
+fn restore_task_irqs() {
+    #[cfg(all(
+        feature = "wake-latency-probe",
+        target_arch = "riscv32",
+        target_os = "none"
+    ))]
+    ax_task::diagnostics::wake_lock::task_irq_end();
+    ax_cpu::interrupt::enable_irqs();
 }
 
 #[cfg(not(any(test, feature = "host-test")))]
@@ -306,6 +324,12 @@ fn exit_lock_preempt(origin: PreemptExitOrigin, token: cpu_local::PreemptionToke
     let irqs_were_enabled = ax_cpu::interrupt::irqs_enabled();
     if irqs_were_enabled {
         ax_cpu::interrupt::disable_irqs();
+        #[cfg(all(
+            feature = "wake-latency-probe",
+            target_arch = "riscv32",
+            target_os = "none"
+        ))]
+        ax_task::diagnostics::wake_lock::task_irq_begin();
     }
 
     let must_schedule = claim_preempt_exit_scheduler(origin, irqs_were_enabled);
@@ -339,7 +363,7 @@ fn exit_lock_preempt(origin: PreemptExitOrigin, token: cpu_local::PreemptionToke
     }
 
     if !irq_return && irqs_were_enabled {
-        ax_cpu::interrupt::enable_irqs();
+        restore_task_irqs();
     }
 }
 
@@ -471,12 +495,20 @@ pub(crate) fn enter_scheduler_frame_guard(
     }
 
     ax_cpu::interrupt::disable_irqs();
+    #[cfg(all(
+        feature = "wake-latency-probe",
+        target_arch = "riscv32",
+        target_os = "none"
+    ))]
+    if irqs_enabled {
+        ax_task::diagnostics::wake_lock::task_irq_begin();
+    }
     // SAFETY: local IRQ exclusion pins this CPU until the callback returns.
     let capabilities =
         unsafe { with_irq_disabled_cpu_pin(|pin| claim_scheduler_cpu_state(pin, entry)) };
     let Some(capabilities) = capabilities else {
         if irqs_enabled {
-            ax_cpu::interrupt::enable_irqs();
+            restore_task_irqs();
         }
         return RuntimeSchedulerFrameEnterResult::failure();
     };
@@ -562,7 +594,7 @@ fn exit_scheduler_frame_guard_inner(
     }
     match return_to {
         RuntimeSchedulerReturn::Task => {
-            ax_cpu::interrupt::enable_irqs();
+            restore_task_irqs();
             true
         }
         RuntimeSchedulerReturn::IrqReturn => false,

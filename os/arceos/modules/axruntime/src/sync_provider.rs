@@ -46,6 +46,12 @@ unsafe fn context_irq_restore(state: usize) {
 }
 
 fn context_hardirq_enter() {
+    #[cfg(all(
+        feature = "wake-latency-probe",
+        target_arch = "riscv32",
+        target_os = "none"
+    ))]
+    ax_task::diagnostics::wake_lock::hard_irq_begin();
     #[cfg(feature = "irq-time-accounting")]
     crate::irq_time::enter();
 }
@@ -53,6 +59,12 @@ fn context_hardirq_enter() {
 fn context_hardirq_exit() {
     #[cfg(feature = "irq-time-accounting")]
     crate::irq_time::exit();
+    #[cfg(all(
+        feature = "wake-latency-probe",
+        target_arch = "riscv32",
+        target_os = "none"
+    ))]
+    ax_task::diagnostics::wake_lock::hard_irq_end();
 }
 
 static CONTEXT_OPERATIONS: ax_task::runtime::sync::ContextOperations =

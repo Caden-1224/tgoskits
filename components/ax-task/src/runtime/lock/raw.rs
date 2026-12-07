@@ -10,6 +10,13 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[cfg(all(
+    feature = "wake-latency-probe",
+    target_arch = "riscv32",
+    target_os = "none"
+))]
+use crate::diagnostics::wake_lock::{self, HeldTicket};
+
 /// A FIFO raw ticket lock used only inside `ax-task`.
 #[derive(Debug)]
 pub(crate) struct RawTicketLock<T> {
@@ -30,19 +37,45 @@ impl<T> RawTicketLock<T> {
 
     /// Acquires the lock in ticket order.
     pub(crate) fn lock(&self) -> RawTicketGuard<'_, T> {
+        #[cfg(all(
+            feature = "wake-latency-probe",
+            target_arch = "riscv32",
+            target_os = "none"
+        ))]
+        let start = wake_lock::before_lock();
         let ticket = self.next.fetch_add(1, Ordering::Relaxed);
-        while self.owner.load(Ordering::Acquire) != ticket {
+        let mut outstanding = self.owner.load(Ordering::Acquire) != ticket;
+        #[cfg(all(
+            feature = "wake-latency-probe",
+            target_arch = "riscv32",
+            target_os = "none"
+        ))]
+        let contended = outstanding;
+        while outstanding {
             spin_loop();
+            outstanding = self.owner.load(Ordering::Acquire) != ticket;
         }
         RawTicketGuard {
             lock: self,
             ticket,
+            #[cfg(all(
+                feature = "wake-latency-probe",
+                target_arch = "riscv32",
+                target_os = "none"
+            ))]
+            timing: HeldTicket::acquired(start, contended),
             _not_send: PhantomData,
         }
     }
 
     /// Attempts immediate acquisition without waiting.
     pub(crate) fn try_lock(&self) -> Option<RawTicketGuard<'_, T>> {
+        #[cfg(all(
+            feature = "wake-latency-probe",
+            target_arch = "riscv32",
+            target_os = "none"
+        ))]
+        let start = wake_lock::before_lock();
         let owner = self.owner.load(Ordering::Acquire);
         self.next
             .compare_exchange(
@@ -55,6 +88,12 @@ impl<T> RawTicketLock<T> {
             .map(|ticket| RawTicketGuard {
                 lock: self,
                 ticket,
+                #[cfg(all(
+                    feature = "wake-latency-probe",
+                    target_arch = "riscv32",
+                    target_os = "none"
+                ))]
+                timing: HeldTicket::acquired(start, false),
                 _not_send: PhantomData,
             })
     }
@@ -79,6 +118,12 @@ unsafe impl<T: Send> Sync for RawTicketLock<T> {}
 pub(crate) struct RawTicketGuard<'a, T> {
     lock: &'a RawTicketLock<T>,
     ticket: usize,
+    #[cfg(all(
+        feature = "wake-latency-probe",
+        target_arch = "riscv32",
+        target_os = "none"
+    ))]
+    timing: Option<HeldTicket>,
     // Lock ownership is execution-context local even though the lock is Sync.
     _not_send: PhantomData<*mut ()>,
 }
@@ -93,6 +138,12 @@ pub(crate) struct RawTicketGuard<'a, T> {
 pub(crate) struct RawTicketBaton<T> {
     lock: NonNull<RawTicketLock<T>>,
     ticket: usize,
+    #[cfg(all(
+        feature = "wake-latency-probe",
+        target_arch = "riscv32",
+        target_os = "none"
+    ))]
+    timing: Option<HeldTicket>,
     // The protected lock and CPU-local execution ownership must not move to a
     // different thread while this detached ticket is live.
     _not_send: PhantomData<*mut T>,
@@ -111,6 +162,12 @@ impl<T> RawTicketGuard<'_, T> {
         RawTicketBaton {
             lock: NonNull::from(this.lock),
             ticket: this.ticket,
+            #[cfg(all(
+                feature = "wake-latency-probe",
+                target_arch = "riscv32",
+                target_os = "none"
+            ))]
+            timing: this.timing,
             _not_send: PhantomData,
         }
     }
@@ -134,6 +191,15 @@ impl<T> DerefMut for RawTicketGuard<'_, T> {
 
 impl<T> Drop for RawTicketGuard<'_, T> {
     fn drop(&mut self) {
+        #[cfg(all(
+            feature = "wake-latency-probe",
+            target_arch = "riscv32",
+            target_os = "none"
+        ))]
+        if let Some(timing) = self.timing.take() {
+            timing.release(|| self.lock.unlock(self.ticket));
+            return;
+        }
         self.lock.unlock(self.ticket);
     }
 }
@@ -143,7 +209,17 @@ impl<T> Drop for RawTicketBaton<T> {
         // SAFETY: `into_baton` requires the lock to outlive this token, and the
         // token retains the uniquely issued ticket previously owned by its
         // guard.
-        unsafe { self.lock.as_ref() }.unlock(self.ticket);
+        let lock = unsafe { self.lock.as_ref() };
+        #[cfg(all(
+            feature = "wake-latency-probe",
+            target_arch = "riscv32",
+            target_os = "none"
+        ))]
+        if let Some(timing) = self.timing.take() {
+            timing.release(|| lock.unlock(self.ticket));
+            return;
+        }
+        lock.unlock(self.ticket);
     }
 }
 

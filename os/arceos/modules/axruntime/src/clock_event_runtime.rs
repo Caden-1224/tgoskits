@@ -491,7 +491,10 @@ pub(crate) fn timer_irq_handler(ctx: ax_hal::irq::IrqContext) -> ax_hal::irq::Ir
     // through controller completion and IRQ-return scheduling. Re-entering an
     // irq-save guard here creates a nested scheduler publication transaction
     // that Linux's local timer interrupt does not have.
-    let firing = match ClockEventFiringTransaction::begin(monotonic_now()) {
+    let entry = monotonic_now();
+    #[cfg(feature = "wake-latency-probe")]
+    let _timer_trace = ax_task::diagnostics::wake_latency::TimerIrq::enter(entry.as_nanos());
+    let firing = match ClockEventFiringTransaction::begin(entry) {
         Ok(firing) => firing,
         Err(action) => {
             apply_clock_event_action(action);

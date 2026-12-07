@@ -26,5 +26,11 @@ pub use crate::sched::system::observe_root_domain_push_locks_for_test;
 #[cfg(feature = "qperf-metrics")]
 pub(crate) mod counters;
 
+#[cfg(feature = "wake-latency-probe")]
+pub mod wake_latency;
+
+#[cfg(all(feature = "wake-latency-probe", target_arch = "riscv32", target_os = "none"))]
+pub mod wake_lock;
+
 #[cfg(axtest)]
 pub use crate::sched::system::pi_schedule_test_probe_snapshot;

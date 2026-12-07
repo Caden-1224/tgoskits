@@ -172,6 +172,8 @@ impl TaskSystem {
             run_queue.enqueue_task(queued, EnqueueReason::Wake, current_fair)
         };
         sched.placement.activate(target);
+        #[cfg(feature = "wake-latency-probe")]
+        crate::diagnostics::wake_latency::record_ready(core.id());
 
         if maintains_fair_virtual_time {
             run_queue.update_fair_virtual_time(current_fair);

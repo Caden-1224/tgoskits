@@ -1,5 +1,8 @@
 //! Single-source CLIC probe for ESP32-P4 v3.x (TRM §2.9.2, §14.4.2 and §17).
 
+#[path = "clic_nested.rs"]
+pub(crate) mod nested;
+
 use core::{
     arch::{asm, global_asm},
     hint::spin_loop,

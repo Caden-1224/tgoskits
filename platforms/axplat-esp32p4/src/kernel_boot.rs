@@ -8,6 +8,14 @@ extern "C" fn rust_entry() -> ! {
     unsafe { crate::runtime::init_trap() };
     // SAFETY: Only CPU0 is active and no watchdog consumer has been started.
     assert!(unsafe { crate::release_boot_watchdogs() });
+    #[cfg(feature = "cumulative-nested-probe")]
+    {
+        // SAFETY: CPU0 alone owns the peripherals before runtime initialization;
+        // the experiment leaves MIE disabled and setup_timer_route resets its timer state.
+        unsafe { crate::clic::nested::run_boot_probe() };
+        // SAFETY: Restore the runtime vector and threshold before entering ArceOS.
+        unsafe { crate::runtime::init_trap() };
+    }
     init_percpu_layout();
     unsafe extern "Rust" {
         fn __axplat_main(cpu_id: usize, arg: usize) -> !;

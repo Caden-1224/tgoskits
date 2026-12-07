@@ -7,8 +7,9 @@ mod clic;
 use core::{hint::spin_loop, ptr::without_provenance_mut};
 
 pub use clic::{
-    ClicProbeError, IrqLatencyError, TickProbeError, TickReport, probe_clic_timer,
-    probe_periodic_tick, probe_timer_latency,
+    ClicProbeError, IrqLatencyError, TickProbeError, TickReport,
+    nested::{ClicNestedError, probe_clic_nested},
+    probe_clic_timer, probe_periodic_tick, probe_timer_latency,
 };
 
 #[cfg(not(feature = "arceos"))]

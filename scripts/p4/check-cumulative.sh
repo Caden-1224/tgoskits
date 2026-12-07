@@ -6,12 +6,32 @@ cd "$(dirname "$0")/../.."
 log=$(realpath "$1")
 awk '
 BEGIN {
-    n = split("P4_CUMULATIVE_START P4_SCHED_OK P4_RTOS_PRIMITIVES_OK FIXED_SCHED_OK RTOS_PERF_OK P4_WAKE_PROFILE_OK P4_MODEL_OK P4_UART_OK", stages)
+    n = split("P4_CLIC_NESTED_START P4_CLIC_NESTED_OK P4_CUMULATIVE_START P4_SCHED_OK P4_RTOS_PRIMITIVES_OK FIXED_SCHED_OK RTOS_PERF_OK P4_WAKE_PROFILE_OK P4_MODEL_OK P4_UART_OK", stages)
     for (i = 1; i <= n; i++) stage[stages[i]] = i
 }
 function numbers(first, last, i) {
     for (i = first; i <= last; i++) if ($i !~ /^[0-9]+$/) return 0
     return 1
+}
+function clic_bucket(value, bucket, n, bounds) {
+    return (bucket == 1 || value > bounds[bucket-1]) && (bucket > n || value <= bounds[bucket])
+}
+function clic_histogram(line, min, max, sections, bounds, counts, n, i, sum, first, last) {
+    if (line !~ / bins_le_ticks=\[[0-9]+(, [0-9]+)*\] counts=\[[0-9]+(, [0-9]+)*\]$/) return 0
+    sub(/^.* bins_le_ticks=\[/, "", line)
+    sub(/\]$/, "", line)
+    split(line, sections, /\] counts=\[/)
+    n = split(sections[1], bounds, /, /)
+    if (split(sections[2], counts, /, /) != n + 1 || max < min) return 0
+    for (i = 1; i <= n; i++) if (i > 1 && bounds[i] + 0 <= bounds[i-1] + 0) return 0
+    for (i = 1; i <= n + 1; i++) {
+        sum += counts[i]
+        if (counts[i] > 0) {
+            if (!first) first = i
+            last = i
+        }
+    }
+    return sum == 32 && clic_bucket(min, first, n, bounds) && clic_bucket(max, last, n, bounds)
 }
 {
     sub(/\r$/, "")
@@ -23,6 +43,14 @@ function numbers(first, last, i) {
         if (stage[$1] != ++step) bad = 1
         if ($1 == "FIXED_SCHED_OK" && $2 != "levels=32") bad = 1
         if ($1 == "RTOS_PERF_OK" && $2 != "env=p4") bad = 1
+    }
+    if ($1 == "P4_CLIC_NESTED_TRACE") {
+        if (step != stage["P4_CLIC_NESTED_START"] || $3 != "sample=0" || !($2 == "mode=nested" && $4 == "low_exit_pending=0" && $5 == "before_unmask=1234" && $6 == "trace=1234" || $2 == "mode=masked" && $4 == "low_exit_pending=1" && $5 == "before_unmask=14" && $6 == "trace=1423")) bad = 1
+        if (++clic_records != ($2 == "mode=nested" ? 1 : 3)) bad = 1
+    }
+    if ($1 == "P4_CLIC_NESTED_TIMING") {
+        if (step != stage["P4_CLIC_NESTED_START"] || ($2 != "mode=nested" && $2 != "mode=masked") || $3 != "samples=32" || $4 != "hz=16000000" || $5 !~ /^min_ticks=[0-9]+$/ || $6 !~ /^max_ticks=[0-9]+$/ || !clic_histogram($0, substr($5,11)+0, substr($6,11)+0)) bad = 1
+        if (++clic_records != ($2 == "mode=nested" ? 2 : 4)) bad = 1
     }
     if ($1 == "RV32_NOHZ_LATENCY_OK") nohz++
     if ($1 == "UART_SCHED") {
@@ -43,8 +71,8 @@ function numbers(first, last, i) {
 END {
     split("fifo_yield_handoff deadline_to_resume queue_spsc frame_diff_160x120", expected)
     for (i in expected) if (metrics["metric=" expected[i]] != 1) bad = 1
-    if (bad || boots != 1 || step != n || nohz != 1 || trace != 256 || control != 256 || profile != 256 || uart["mode=idle"] != 1 || uart["mode=requests"] != 1) {
-        printf "Cumulative firmware incomplete: boots=%d stages=%d/%d nohz=%d samples=%d/%d/%d\n", boots, step, n, nohz, trace, control, profile > "/dev/stderr"
+    if (bad || boots != 1 || step != n || clic_records != 4 || nohz != 1 || trace != 256 || control != 256 || profile != 256 || uart["mode=idle"] != 1 || uart["mode=requests"] != 1) {
+        printf "Cumulative firmware incomplete: boots=%d stages=%d/%d clic_records=%d/4 nohz=%d samples=%d/%d/%d\n", boots, step, n, clic_records, nohz, trace, control, profile > "/dev/stderr"
         exit 1
     }
 }' "$log"

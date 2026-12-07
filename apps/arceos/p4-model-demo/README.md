@@ -24,13 +24,13 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 ```
 
 第一条命令复位、采集启动日志并验证交互（必须退出成功并输出 `P4_UART_OK`）；
-第二条命令离线检查该日志，不能代替第一条。阶段顺序为 FIFO/定时器、NOHZ/RR/提前通知、
+第二条命令离线检查该日志，不能代替第一条。镜像先执行 [CLIC 两源嵌套与阈值对照](../../../platforms/axplat-esp32p4/CLIC-NESTED-PROBE.md)，再恢复 ArceOS 的陷阱入口，不为运行时驱动开启嵌套。其后依次验证 FIFO/定时器、NOHZ/RR/提前通知、
 任务上下文 Queue/Semaphore/EventGroup/TaskNotification、紧凑优先级、常规性能和唤醒剖析，
 最后进入模型与 UART。累计版 UART 空闲轮询为 2 ms；10 ms 采样周期、15 ms 门槛、
 样本数和串口协议不变。用构建配置、镜像哈希和原始日志记录验收。
 裸机 CLIC/固定 1 kHz ISR/定时器寄存器探针和 ESP-IDF 摄像头不能在此运行时原样运行，
 仍走独立配置。此镜像验证 ArceOS 的定时唤醒、节拍恢复和抢占，不用其 tick 计数代替裸机时序；
-累计时延样本也不替代 #41 的受控 A/B。不包含 #42 或尚未验收的 P4 SMP、软件定时器、FreeRTOS C ABI。
+累计时延样本也不替代 #41 的受控 A/B。此镜像不包含尚未验收的 P4 SMP、软件定时器和 FreeRTOS C ABI。
 
 ## 构建与运行
 

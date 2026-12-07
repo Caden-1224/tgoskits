@@ -367,7 +367,8 @@ unsafe extern "C" {
 /// Install the boot CPU's CLIC non-vectored machine trap entry.
 ///
 /// # Safety
-/// Call once from validated v3.x M-mode startup on CPU0 with MIE off and CPU1 parked.
+/// CPU0 must still own startup trap state, with MIE off and CPU1 parked. May reinstall
+/// the entry after an isolated boot experiment, before runtime IRQ initialization.
 pub(super) unsafe fn init_trap() {
     let entry = __axplat_trap_vector as *const () as usize | 3;
     // SAFETY: CPU0 boot owns mtvec and mintthresh; MIE is off and the vector is aligned.

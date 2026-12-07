@@ -10,6 +10,8 @@ publish = false
 
 [features]
 arceos = ["dep:ax-cpu", "dep:ax-plat", "dep:ax-percpu", "dep:cpu-local", "dep:ax-lazyinit"]
+# Run the isolated nested CLIC experiment before runtime timer ownership begins.
+cumulative-nested-probe = ["arceos"]
 
 [dependencies]
 ax-cpu = { workspace = true, optional = true }
@@ -25,6 +27,11 @@ bench = false
 
 [[example]]
 name = "p4-clic"
+test = false
+bench = false
+
+[[example]]
+name = "p4-clic-nested"
 test = false
 bench = false
 
@@ -45,4 +52,9 @@ target = "riscv32imafc-unknown-none-elf"
 [[package.metadata.clippy.configurations]]
 name = "arceos"
 features = ["arceos"]
+target = "riscv32imac-unknown-none-elf"
+
+[[package.metadata.clippy.configurations]]
+name = "cumulative-nested-probe"
+features = ["cumulative-nested-probe"]
 target = "riscv32imac-unknown-none-elf"

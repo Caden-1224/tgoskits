@@ -18,12 +18,13 @@ fail() { echo "$*" >&2; exit 1; }
 case $probe in
     hello) expected=P4_HELLO_OK; start='' ;;
     clic) expected='P4_CLIC_OK masked=1 returned=2 repeats=0'; start=P4_CLIC_START ;;
+    clic-nested) expected=P4_CLIC_NESTED_OK; start=P4_CLIC_NESTED_START ;;
     tick) expected=P4_TICK_OK; start=P4_TICK_START ;;
     sched) expected=P4_SCHED_OK; start='platform = esp32p4' ;;
     irq-latency) expected=P4_IRQ_LATENCY_OK; start=P4_IRQ_LATENCY_START ;;
     rtos-perf) expected='RTOS_PERF_OK env=p4'; start='RTOS_PERF_START env=p4' ;;
     model) expected=P4_MODEL_OK; start=P4_MODEL_START ;;
-    *) fail 'P4_PROBE must be hello, clic, tick, sched, irq-latency, rtos-perf or model' ;;
+    *) fail 'P4_PROBE must be hello, clic, clic-nested, tick, sched, irq-latency, rtos-perf or model' ;;
 esac
 example="p4-$probe"
 case $nohz_probe in
@@ -102,7 +103,7 @@ build_direct() {
 }
 
 build_idf() {
-    [[ $probe != sched && $probe != rtos-perf && $probe != model ]] || fail 'The ArceOS image supports only v3.x ROM direct boot'
+    [[ $probe != sched && $probe != rtos-perf && $probe != model && $probe != clic-nested ]] || fail 'This probe requires ROM direct boot'
     build "$1"
     image="${map%.map}-idf.bin"
     "$espflash" save-image --chip esp32p4 --flash-size "$2" --min-chip-rev "$3" \
@@ -151,7 +152,7 @@ case $mode in
         ;;
     check|check-log)
         [[ -n $port && ( -z ${3:-} || $3 == --idf ) ]] || fail 'Usage: hello.sh {check PORT|check-log FILE} [--idf]'
-        [[ ${3:-} != --idf || ( $probe != sched && $probe != rtos-perf && $probe != model ) ]] || fail 'This probe requires ROM direct boot'
+        [[ ${3:-} != --idf || ( $probe != sched && $probe != rtos-perf && $probe != model && $probe != clic-nested ) ]] || fail 'This probe requires ROM direct boot'
         if [[ $mode == check ]]; then
             log=$(mktemp)
             trap 'rm -f -- "$log"' EXIT
@@ -178,8 +179,13 @@ case $mode in
             fail 'Probe failed, rebooted, or timed out'
         if [[ ${3:-} == --idf ]]; then
             grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Expected ESP-IDF second-stage bootloader'
-        elif [[ $probe == irq-latency || $probe == tick ]]; then
+        elif [[ $probe == irq-latency || $probe == tick || $probe == clic-nested ]]; then
             ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Expected ROM direct boot (use check PORT --idf for IDF)'
+        fi
+        if [[ $probe == clic-nested ]]; then
+            grep -Eq '^P4_CLIC_NESTED_TRACE mode=nested .* trace=1234 ' <<< "$output" &&
+                grep -Eq '^P4_CLIC_NESTED_TRACE mode=masked .* trace=1423 ' <<< "$output" ||
+                fail 'Missing nested/masked CLIC contrast'
         fi
         if [[ $probe == rtos-perf ]]; then
             grep -Fxq 'platform = esp32p4' <<< "$output" &&

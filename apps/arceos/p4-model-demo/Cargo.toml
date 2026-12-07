@@ -8,7 +8,7 @@ publish = false
 default = ["arceos-bare"]
 arceos-bare = ["dep:ax-std", "ax-std/arceos-bare"]
 esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
-p4-cumulative = ["esp32p4", "dep:qemu-rv32-sched", "dep:rtos-perf"]
+p4-cumulative = ["esp32p4", "dep:qemu-rv32-sched", "dep:rtos-perf", "dep:axplat-esp32p4"]
 
 [[package.metadata.clippy.configurations]]
 name = "qemu-riscv32"
@@ -24,3 +24,4 @@ ax-alloc = { workspace = true }
 ax-std = { workspace = true, optional = true, default-features = false }
 qemu-rv32-sched = { path = "../qemu-rv32-sched", optional = true, features = ["p4-cumulative"] }
 rtos-perf = { path = "../rtos-perf", optional = true, features = ["p4-cumulative"] }
+axplat-esp32p4 = { path = "../../../platforms/axplat-esp32p4", optional = true, features = ["cumulative-nested-probe"] }

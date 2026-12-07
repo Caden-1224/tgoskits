@@ -2,7 +2,10 @@
 #![cfg_attr(target_arch = "riscv32", no_main)]
 
 #[cfg(target_arch = "riscv32")]
-mod bare;
+#[unsafe(no_mangle)]
+fn main() {
+    rtos_perf::run();
+}
 
 #[cfg(not(target_arch = "riscv32"))]
 fn main() {

@@ -73,11 +73,57 @@ fn report_sorted(name: &str, unit: &str, samples: &mut [u32]) {
     println!("PERF metric={name} unit={unit} n={n} min={min} mean={mean} p99={p99} max={max}");
 }
 
+// Most handoffs fit in 16 bits; retain large samples exactly without putting
+// 40 KiB of samples in the same P4 heap as the runnable peer's stack.
+#[derive(Default)]
+struct HandoffSamples {
+    short: Vec<u16>,
+    long: Vec<u32>,
+}
+
+impl HandoffSamples {
+    fn push(&mut self, value: u32) {
+        if let Ok(value) = u16::try_from(value) {
+            self.short.push(value);
+        } else {
+            self.long.push(value);
+        }
+    }
+
+    fn report(&mut self) {
+        self.short.sort_unstable();
+        self.long.sort_unstable();
+        let at = |i: usize| {
+            if i < self.short.len() {
+                u32::from(self.short[i])
+            } else {
+                self.long[i - self.short.len()]
+            }
+        };
+        let n = self.short.len() + self.long.len();
+        assert_eq!(n, HANDOFF_PAIRS * 2);
+        let min = at(0);
+        let max = at(n - 1);
+        let p99 = at((n * 99).div_ceil(100) - 1);
+        let mean = (self.short.iter().map(|&v| u64::from(v)).sum::<u64>()
+            + self.long.iter().map(|&v| u64::from(v)).sum::<u64>())
+            / n as u64;
+        assert!(max > 0, "measurement clock must advance");
+        println!(
+            "PERF metric=fifo_yield_handoff unit=mcycle n={n} min={min} mean={mean} p99={p99} \
+             max={max}"
+        );
+    }
+}
+
 fn measure_fifo_yield_handoff() {
     // One word for the outgoing cycle stamp, one counter to reject a no-op yield.
     let state = Arc::new((AtomicU32::new(0), AtomicUsize::new(0)));
     let peer_state = state.clone();
-    let samples = Arc::new(Mutex::new(Vec::with_capacity(HANDOFF_PAIRS * 2)));
+    let samples = Arc::new(Mutex::new(HandoffSamples {
+        short: Vec::with_capacity(HANDOFF_PAIRS * 2),
+        long: Vec::new(),
+    }));
     let peer_samples = samples.clone();
     let peer = fifo(10)
         .spawn(move || {
@@ -102,9 +148,7 @@ fn measure_fifo_yield_handoff() {
         }
     }
     peer.join().unwrap();
-    let mut samples = samples.lock();
-    assert_eq!(samples.len(), HANDOFF_PAIRS * 2);
-    report_sorted("fifo_yield_handoff", "mcycle", &mut samples);
+    samples.lock().report();
 }
 
 fn deadline_wake() {
@@ -199,14 +243,17 @@ fn frame_diff() {
     report_sorted("frame_diff_160x120", "mcycle", &mut samples);
 }
 
-#[unsafe(no_mangle)]
-fn main() {
+/// Run the configured standalone benchmark.
+pub fn run() {
     // SAFETY: This standalone M-mode benchmark requires an advancing mcycle counter.
     unsafe { asm!("csrci mcountinhibit, 1", options(nostack)) };
     #[cfg(feature = "fixed-sched-probe")]
     if fixed_sched_probe::run() < 11 {
         println!("RTOS_PERF_SKIPPED: benchmark needs FIFO priority 11");
         return;
+    }
+    if cfg!(feature = "p4-cumulative") {
+        assert_eq!(option_env!("AX_TASK_RT_PRIORITY_LEVELS"), Some("32"));
     }
     thread::set_current_policy(SchedPolicy::Fifo { priority: 10 }).unwrap();
     let environment = if cfg!(feature = "esp32p4") {
@@ -228,16 +275,21 @@ fn main() {
         assert!(hz > 0);
         println!("PERF_CLOCK source=systimer cpu_hz={hz}");
     }
-    // This opt-in workload only measures sleeps. The stock handoff benchmark
-    // keeps a 40 KiB sample buffer, too large alongside the P4 probe image.
-    if cfg!(feature = "wake-latency-probe") {
-        #[cfg(feature = "wake-latency-probe")]
-        wake_latency::run();
-    } else {
+    if !cfg!(feature = "wake-latency-probe") || cfg!(feature = "p4-cumulative") {
         measure_fifo_yield_handoff();
         deadline_wake();
         queue();
         frame_diff();
     }
-    println!("RTOS_PERF_OK env={environment}");
+    if cfg!(feature = "p4-cumulative") {
+        println!("RTOS_PERF_OK env={environment}");
+        thread::sleep(Duration::from_millis(200));
+    }
+    #[cfg(feature = "wake-latency-probe")]
+    wake_latency::run();
+    if cfg!(feature = "p4-cumulative") {
+        println!("P4_WAKE_PROFILE_OK");
+    } else {
+        println!("RTOS_PERF_OK env={environment}");
+    }
 }

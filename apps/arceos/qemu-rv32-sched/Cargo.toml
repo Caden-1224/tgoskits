@@ -10,6 +10,7 @@ arceos-bare = ["dep:ax-std", "ax-std/arceos-bare", "ax-std/qperf-metrics"]
 fifo-spawn-probe = ["arceos-bare", "dep:ax-runtime", "ax-runtime/scheduler-tick-pause"]
 nohz-probe = ["arceos-bare", "dep:ax-runtime", "ax-runtime/idle-clockevent-probe"]
 esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
+p4-cumulative = ["esp32p4", "nohz-probe"]
 plic-probe = ["arceos-bare", "dep:axplat-qemu-riscv32"]
 queue-irq-probe = ["arceos-bare", "dep:ax-runtime", "dep:axplat-qemu-riscv32"]
 

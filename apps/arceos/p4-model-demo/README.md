@@ -2,7 +2,35 @@
 
 本应用在现有 ESP32-P4 ArceOS 镜像里跑一次完整的板端整数推理，用票 29 导出的
 int8 模型逐条比对固定 golden 向量，再在低优先级任务里连续推理，同时观察高优先
-级周期任务是否被拖慢。它不改动 `apps/arceos/qemu-rv32-sched` 的调度示例。
+级周期任务是否被拖慢。默认仍可单独运行模型探针；累计版复用调度和性能探针。
+
+## P4 累计验收镜像
+
+从干净工作树的仓库根运行 `scripts/p4/build-cumulative.sh`。它构建
+`target/p4/cumulative/p4-cumulative.bin`（ESP32-P4 v3.x、ROM 直启、CPU0、
+RV32IMAC/ILP32、32 档 RT 优先级），并输出 SHA-256。单独的模型和调度入口仍用原配置。
+
+确认板型、串口、备份和烧录授权后，按[平台说明](../../../platforms/axplat-esp32p4/README.md)
+用 `espflash write-bin` 把上述 `.bin` 写到 `0x0`。只刷一次；串口验收用同一镜像。
+用 `espflash read-flash` 从 `0x0` 按扇区向上取整读回，截取镜像长度后核对 SHA-256。
+若串口无法稳定读回整段，也可用 `espflash checksum-md5` 核对板上同一地址和长度的内容，
+记录板上与本机 MD5，并仍用构建文件的 SHA-256 标识交付镜像。
+
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass \
+  -File "$(wslpath -w "$PWD/scripts/p4/model-uart-check.ps1")" \
+  -Port COM5 -BootTimeoutSeconds 120 > cumulative-serial.log
+scripts/p4/check-cumulative.sh cumulative-serial.log
+```
+
+第一条命令复位、采集启动日志并验证交互（必须退出成功并输出 `P4_UART_OK`）；
+第二条命令离线检查该日志，不能代替第一条。阶段顺序为 FIFO/定时器、NOHZ/RR/提前通知、
+任务上下文 Queue/Semaphore/EventGroup/TaskNotification、紧凑优先级、常规性能和唤醒剖析，
+最后进入模型与 UART。累计版 UART 空闲轮询为 2 ms；10 ms 采样周期、15 ms 门槛、
+样本数和串口协议不变。用构建配置、镜像哈希和原始日志记录验收。
+裸机 CLIC/固定 1 kHz ISR/定时器寄存器探针和 ESP-IDF 摄像头不能在此运行时原样运行，
+仍走独立配置。此镜像验证 ArceOS 的定时唤醒、节拍恢复和抢占，不用其 tick 计数代替裸机时序；
+累计时延样本也不替代 #41 的受控 A/B。不包含 #42 或尚未验收的 P4 SMP、软件定时器、FreeRTOS C ABI。
 
 ## 构建与运行
 

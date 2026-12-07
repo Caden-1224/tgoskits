@@ -5946,6 +5946,8 @@ version = "0.1.0"
 dependencies = [
  "ax-alloc",
  "ax-std",
+ "qemu-rv32-sched",
+ "rtos-perf",
 ]
 
 [[package]]

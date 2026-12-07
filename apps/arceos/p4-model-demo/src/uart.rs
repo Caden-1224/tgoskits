@@ -13,7 +13,11 @@ use super::{
 };
 
 // At 115200 8N1 the 128-byte RX FIFO takes about 11 ms to fill.
-const RX_POLL_MS: u64 = 5;
+const RX_POLL_MS: u64 = if cfg!(feature = "p4-cumulative") {
+    2
+} else {
+    5
+};
 static RECEIVED_INPUT: AtomicBool = AtomicBool::new(false);
 static IN_PROBE: AtomicBool = AtomicBool::new(false);
 static IN_INFERENCE: AtomicBool = AtomicBool::new(false);

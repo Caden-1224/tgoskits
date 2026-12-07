@@ -149,21 +149,25 @@ case $mode in
         exec "$espflash" monitor --chip esp32p4 --port "$port" --monitor-baud 115200 \
             --non-interactive --no-addresses --skip-update-check
         ;;
-    check)
-        [[ -n $port && ( -z ${3:-} || $3 == --idf ) ]] || fail 'Usage: hello.sh check PORT [--idf]'
+    check|check-log)
+        [[ -n $port && ( -z ${3:-} || $3 == --idf ) ]] || fail 'Usage: hello.sh {check PORT|check-log FILE} [--idf]'
         [[ ${3:-} != --idf || ( $probe != sched && $probe != rtos-perf && $probe != model ) ]] || fail 'This probe requires ROM direct boot'
-        log=$(mktemp)
-        trap 'rm -f -- "$log"' EXIT
-        status=0
-        seconds=15
-        if [[ $nohz_probe == 1 ]]; then seconds=60; fi
-        if [[ $probe == rtos-perf ]]; then seconds=75; fi
-        if [[ $probe == model ]]; then seconds=30; fi
-        timeout --kill-after=5s -s INT "$seconds" "$espflash" monitor --chip esp32p4 --port "$port" \
-            --monitor-baud 115200 --non-interactive --no-addresses --skip-update-check \
-            >"$log" || status=$?
-        tr -d '\r' <"$log"
-        [[ $status == 124 ]] || fail "Monitor exited before the observation window (status $status)"
+        if [[ $mode == check ]]; then
+            log=$(mktemp)
+            trap 'rm -f -- "$log"' EXIT
+            status=0
+            seconds=15
+            if [[ $nohz_probe == 1 ]]; then seconds=60; fi
+            if [[ $probe == rtos-perf ]]; then seconds=75; fi
+            if [[ $probe == model ]]; then seconds=30; fi
+            timeout --kill-after=5s -s INT "$seconds" "$espflash" monitor --chip esp32p4 --port "$port" \
+                --monitor-baud 115200 --non-interactive --no-addresses --skip-update-check \
+                >"$log" || status=$?
+            tr -d '\r' <"$log"
+            [[ $status == 124 ]] || fail "Monitor exited before the observation window (status $status)"
+        else
+            log=$port
+        fi
         output=$(tr -d '\r' <"$log")
         if [[ -n ${start:-} ]]; then
             [[ $(grep -Fxc "$start" <<< "$output") == 1 ]] || fail 'Missing or repeated probe start marker'

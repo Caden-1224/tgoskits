@@ -28,13 +28,16 @@ use super::{STACK_SIZE, fifo};
 const PEERS: usize = 3;
 
 pub(super) fn run() -> u8 {
-    let startup_heap = global_allocator().used_bytes();
+    let heap_at_start = global_allocator().used_bytes();
     // Read the expected value independently, so the probe detects an ignored build setting.
     let configured_levels = option_env!("AX_TASK_RT_PRIORITY_LEVELS");
     let max = configured_levels.unwrap_or("99").parse::<u8>().unwrap();
     let initial_policy = SchedPolicy::Fifo { priority: 1 };
     thread::set_current_policy(initial_policy).unwrap();
     let peers_heap = fifo_heap_bytes();
+    #[cfg(feature = "p4-cumulative")]
+    // Leave room for the negative spawn cases, which prepare resources before validation.
+    thread::sleep(Duration::from_millis(200));
     if configured_levels.is_some() {
         assert!(matches!(
             TaskSystem::new(TaskSystemConfig::new(2)),
@@ -55,7 +58,7 @@ pub(super) fn run() -> u8 {
         "empty ready queues must enter idle"
     );
     println!(
-        "FIXED_SCHED_OK levels={max} startup_heap_bytes={startup_heap} peers={PEERS} \
+        "FIXED_SCHED_OK levels={max} startup_heap_bytes={heap_at_start} peers={PEERS} \
          peers_heap_bytes={peers_heap} stack_bytes={STACK_SIZE}"
     );
     max

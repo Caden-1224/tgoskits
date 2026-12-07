@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Check all cumulative stages in order from one ROM boot (no board writes).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[[ $# == 1 ]] || { echo 'Usage: check-cumulative.sh SERIAL_LOG' >&2; exit 2; }
+log=$(realpath "$1")
+awk '
+BEGIN {
+    n = split("P4_CUMULATIVE_START P4_SCHED_OK P4_RTOS_PRIMITIVES_OK FIXED_SCHED_OK RTOS_PERF_OK P4_WAKE_PROFILE_OK P4_MODEL_OK P4_UART_OK", stages)
+    for (i = 1; i <= n; i++) stage[stages[i]] = i
+}
+function numbers(first, last, i) {
+    for (i = first; i <= last; i++) if ($i !~ /^[0-9]+$/) return 0
+    return 1
+}
+{
+    sub(/\r$/, "")
+    if (/^rst:/) {
+        if (step) bad = 1
+        boots++
+    }
+    if ($1 in stage) {
+        if (stage[$1] != ++step) bad = 1
+        if ($1 == "FIXED_SCHED_OK" && $2 != "levels=32") bad = 1
+        if ($1 == "RTOS_PERF_OK" && $2 != "env=p4") bad = 1
+    }
+    if ($1 == "RV32_NOHZ_LATENCY_OK") nohz++
+    if ($1 == "UART_SCHED") {
+        if (($2 != "mode=idle" && $2 != "mode=requests") || $3 != "period_ms=10" || $4 != "threshold_us=15000" || $5 != "samples=100" || $6 !~ /^max_us=[0-9]+$/ || substr($6, 8) + 0 > 15000 || $7 != "overruns=0" || $8 !~ /^inference_wakes=[0-9]+$/ || NF != 8) bad = 1
+        uart[$2]++
+    }
+    if ($1 == "PERF" && step == stage["FIXED_SCHED_OK"]) {
+        if ($2 == "metric=queue_spsc") {
+            if (NF != 8 || $3 != "n=4096" || $6 !~ /^elapsed_ns=[1-9][0-9]*$/ || $7 !~ /^msg_per_s=[1-9][0-9]*$/ || $8 !~ /^mean_ns=[1-9][0-9]*$/) bad = 1
+        } else if (NF != 8 || $4 != ($2 == "metric=fifo_yield_handoff" ? "n=10000" : "n=256") || $5 !~ /^min=[0-9]+$/ || $6 !~ /^mean=[0-9]+$/ || $7 !~ /^p99=[0-9]+$/ || $8 !~ /^max=[1-9][0-9]*$/) bad = 1
+        metrics[$2]++
+    }
+    if ($1 == "WAKE_SAMPLE" && ($2 != "trace" || $3 != ++trace || NF != 9 || !numbers(3, 9) || !($5 > 0 && $4 <= $6 && $5 <= $6 && $6 <= $7 && $7 <= $8 && $8 <= $9) || step != stage["RTOS_PERF_OK"])) bad = 1
+    if ($1 == "WAKE_CONTROL" && ($2 != ++control || NF != 3 || !numbers(2, 3) || step != stage["RTOS_PERF_OK"])) bad = 1
+    if ($1 == "WAKE_LOCK" && ($2 != ++profile || NF != 14 || !numbers(2, 14) || !($4 > 0 && $3 <= $5 && $4 <= $5 && $5 <= $6 && $6 <= $7 && $7 <= $8 && $9 > 0 && $10 <= $9 && $11 > 0 && $12 > 0 && $13 > 0 && $14 > 0) || step != stage["RTOS_PERF_OK"])) bad = 1
+    if (/2nd stage bootloader|^P4_.*FAILED|ARCEOS_PANIC_EMERGENCY|panicked at/) bad = 1
+}
+END {
+    split("fifo_yield_handoff deadline_to_resume queue_spsc frame_diff_160x120", expected)
+    for (i in expected) if (metrics["metric=" expected[i]] != 1) bad = 1
+    if (bad || boots != 1 || step != n || nohz != 1 || trace != 256 || control != 256 || profile != 256 || uart["mode=idle"] != 1 || uart["mode=requests"] != 1) {
+        printf "Cumulative firmware incomplete: boots=%d stages=%d/%d nohz=%d samples=%d/%d/%d\n", boots, step, n, nohz, trace, control, profile > "/dev/stderr"
+        exit 1
+    }
+}' "$log"
+P4_PROBE=sched RV32_NOHZ_PROBE=1 bash scripts/p4/hello.sh check-log "$log"
+P4_PROBE=model RV32_NOHZ_PROBE=0 bash scripts/p4/hello.sh check-log "$log"
+echo 'P4 cumulative boot and UART log passed'

@@ -8,6 +8,8 @@ P4 交付镜像必须累计：每张新增 P4 功能的票都从上一版已验�
 
 裸机 bring-up、隔离 A/B 和故障定位仍可以构建独立探针。SMP/单核、软硬浮点、裸机/ArceOS 等确实不能用同一构建配置验证的模式，各自沿用其累计基线；新配置从同一提交保留可共存的功能。分开验收时记录具体冲突、覆盖范围和实板记录；默认单核行为不因加入可选阶段而改变。
 
+当前 ArceOS 单核累计构建和串口检查见[累计镜像使用说明](../../apps/arceos/p4-model-demo/README.md#p4-累计验收镜像)。
+
 ## 构建、烧录、监控
 
 在仓库根目录运行。需要仓库固定的 Rust nightly、`rust-src`、GNU RISC-V 工具（Ubuntu：`binutils-riscv64-linux-gnu`）及 `espflash` 4.7。WSL 如不能访问板载 CH343，可以使用 Windows 版 `espflash.exe` 和实际的 `COM` 端口：

@@ -1,5 +1,5 @@
 ﻿# ESP32-P4 Windows 串口验收。关闭其他 COM 端口占用者后执行。
-param([string]$Port = 'COM5')
+param([string]$Port = 'COM5', [ValidateRange(1, 300)][int]$BootTimeoutSeconds = 10)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -16,10 +16,10 @@ function Read-Line {
     return $line
 }
 
-function Wait-Line([string]$Pattern) {
+function Wait-Line([string]$Pattern, [int]$TimeoutMs = 10000) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    while ($clock.ElapsedMilliseconds -lt 10000) {
-        $serial.ReadTimeout = [Math]::Max(1, 10000 - $clock.ElapsedMilliseconds)
+    while ($clock.ElapsedMilliseconds -lt $TimeoutMs) {
+        $serial.ReadTimeout = [Math]::Max(1, $TimeoutMs - $clock.ElapsedMilliseconds)
         try { $line = Read-Line } catch [TimeoutException] { break }
         if ($line -match $Pattern) { return $line }
     }
@@ -46,7 +46,7 @@ try {
     $serial.DiscardInBuffer()
     $serial.RtsEnable = $false
 
-    $snapshot = Wait-Line '^SCHED_WAKE '
+    $snapshot = Wait-Line '^SCHED_WAKE ' ($BootTimeoutSeconds * 1000)
     if ($snapshot -notmatch 'busy_samples=(\d+) busy_max_us=(\d+) busy_overruns=(\d+) preempted_during_inference=(\d+)$') {
         throw "Missing scheduler snapshot: $snapshot"
     }

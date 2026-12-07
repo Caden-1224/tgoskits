@@ -5,6 +5,8 @@
 
 #[cfg(feature = "esp32p4")]
 mod line;
+#[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
+mod primitives;
 #[cfg(feature = "esp32p4")]
 mod uart;
 
@@ -33,7 +35,11 @@ const WORK_BUFFER_LIMIT_BYTES: usize = 4 * 1024;
 
 const MODEL_PRIORITY: u8 = 1;
 const TICKER_PRIORITY: u8 = 10;
-const MAIN_PRIORITY: u8 = 99;
+const MAIN_PRIORITY: u8 = if cfg!(feature = "p4-cumulative") {
+    32
+} else {
+    99
+};
 const WORKER_STACK_SIZE: usize = 8 * 1024;
 const TICKER_STACK_SIZE: usize = 8 * 1024;
 
@@ -784,6 +790,16 @@ fn stack_used(entry: &AtomicUsize, minimum: &AtomicUsize) -> usize {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
+    #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
+    {
+        println!("P4_CUMULATIVE_START");
+        qemu_rv32_sched::run();
+        primitives::run();
+        // Joined tasks can still have stacks queued for deferred reclamation.
+        thread::sleep(Duration::from_millis(200));
+        rtos_perf::run();
+        thread::sleep(Duration::from_millis(200));
+    }
     thread::set_current_policy(SchedPolicy::Fifo {
         priority: MAIN_PRIORITY,
     })

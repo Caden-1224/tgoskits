@@ -40,7 +40,12 @@ pub fn sleep_until(deadline: MonotonicDeadline) {
                 park.cancel().expect("failed to cancel timed sleep");
                 panic!("failed to arm timed sleep: {error}");
             }
-            park.commit().expect("failed to commit timed sleep");
+            let resume = park.commit().expect("failed to commit timed sleep");
+            // Only expiry proves the deadline has passed. A notification
+            // can resume the task early, so recheck the clock in that case.
+            if !cfg!(feature = "smp") && resume.deadline_expired() {
+                return;
+            }
         }
     }
 }

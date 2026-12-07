@@ -1,5 +1,6 @@
 //! End-to-end idle tick suppression and absolute wake probe for single-core RV32.
 
+use ax_runtime::task::thread::{WakeResult, current::current_thread_handle};
 use ax_std::{
     os::arceos::{
         api::time::ax_monotonic_time,
@@ -103,8 +104,35 @@ pub(super) fn run() {
     let load_ticks = periodic_ticks() - ticks_before_load;
     println!("RV32_NOHZ_RESUME periodic_ticks={load_ticks}");
     assert!(load_ticks >= 2, "periodic tick did not resume for RR load");
+    check_sleep_retries_after_notification();
     println!("RV32_NOHZ_OK");
     if p99_ns <= P99_LIMIT_NS && overruns == 0 {
         println!("RV32_NOHZ_LATENCY_OK");
     }
+}
+
+fn check_sleep_retries_after_notification() {
+    let wake = current_thread_handle().unwrap().wake_handle();
+    // Main has strictly higher FIFO priority on this single CPU. The helper
+    // cannot send its notification until main blocks, regardless of the tick.
+    let notifier = thread::Builder::new()
+        .policy(thread::SchedPolicy::Fifo {
+            priority: super::LOW_PRIORITY,
+        })
+        .spawn(move || {
+            let result = wake.wake();
+            (result, ax_monotonic_time())
+        })
+        .unwrap();
+    // Only the actual sleep needs deadline headroom, not helper creation.
+    let deadline = ax_monotonic_time() + Duration::from_secs(1);
+    thread::sleep_until(deadline);
+    let resumed = ax_monotonic_time();
+    assert!(resumed >= deadline, "notification ended sleep early");
+    let (result, notified_by) = notifier.join().unwrap();
+    assert_eq!(result, WakeResult::Notified);
+    assert!(
+        notified_by < deadline,
+        "test setup: helper did not notify before the deadline"
+    );
 }

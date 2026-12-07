@@ -648,14 +648,23 @@ pub(crate) fn cancel_current_park_deadline(
     let Some(token) = ticket.deadline().map(|registration| registration.token()) else {
         return Ok(false);
     };
+    // On UP, expiration removes the queue entry before clearing its
+    // generation. Once it is gone, consuming this task's exclusive ticket
+    // needs no CPU-local IRQ transaction.
+    #[cfg(not(feature = "smp"))]
+    if thread.sleep_timer_cpu_for(token.generation()).is_none() {
+        if !ticket.clear_deadline(token) {
+            task_runtime::fatal_invariant(0x5444_0003, thread.id().as_u64() as usize);
+        }
+        return Ok(false);
+    }
     let system = runtime_task_system()?;
     let mut irq = RuntimeIrqGuard::enter();
     let cpu = runtime_current_cpu_mut(&mut irq)?;
     let actual = cpu.owner();
     let Some(expected) = thread.sleep_timer_cpu_for(token.generation()) else {
-        // Expiration physically removes the queue entry and clears the core's
-        // matching generation before the owner thread resumes. Only that
-        // terminal state permits consuming the ticket without queue access.
+        // Expiration can also clear the exact generation before the guard
+        // was acquired; an earlier observation of a live timer is insufficient.
         if !ticket.clear_deadline(token) {
             task_runtime::fatal_invariant(0x5444_0003, thread.id().as_u64() as usize);
         }

@@ -2,14 +2,16 @@
 # Check all cumulative stages in order from one ROM boot (no board writes).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+rv32f=0
 case "$#:${1:-}" in
     1:*) cpus=2 ;;
     2:--smp) cpus=2; shift ;;
     2:--single-core) cpus=1; shift ;;
-    *) echo 'Usage: check-cumulative.sh [--smp | --single-core] SERIAL_LOG' >&2; exit 2 ;;
+    2:--hard-float) cpus=2; rv32f=1; shift ;;
+    *) echo 'Usage: check-cumulative.sh [--smp | --single-core | --hard-float] SERIAL_LOG' >&2; exit 2 ;;
 esac
 log=$(realpath "$1")
-awk -v cpus="$cpus" '
+awk -v cpus="$cpus" -v rv32f="$rv32f" '
 BEGIN {
     n = split("P4_CLIC_NESTED_START P4_CLIC_NESTED_OK P4_CUMULATIVE_START P4_SCHED_OK P4_RTOS_PRIMITIVES_OK FIXED_SCHED_OK RTOS_PERF_OK P4_WAKE_PROFILE_OK P4_MODEL_OK P4_UART_OK", stages)
     for (i = 1; i <= n; i++) stage[stages[i]] = i
@@ -57,7 +59,9 @@ function clic_histogram(line, min, max, sections, bounds, counts, n, i, sum, fir
         if (cpus != 2 || step != stage["P4_CUMULATIVE_START"]) bad = 1
         direction = ($2 == "from=0" && $3 == "to=1") ? "01" : (($2 == "from=1" && $3 == "to=0") ? "10" : "")
         if ($1 == "P4_SMP_START" && smp_records == 0 && $2 == "online=0,1") smp_records++
-        else if ($1 == "P4_SMP_IPI" && (smp_records == 1 || smp_records == 2) && direction != "" && !ipi[direction]++ && $4 == "rounds=32" && $5 == "last_ack=32" && $6 ~ /^irq_sp=0x[0-9a-f]+$/ && !stack[$6]++) smp_records++
+        # The hardware count includes earlier scheduler IPIs. The firmware
+        # separately requires a fresh acknowledgement in every one of its 32 rounds.
+        else if ($1 == "P4_SMP_IPI" && (smp_records == 1 || smp_records == 2) && direction != "" && !ipi[direction]++ && $4 == "rounds=32" && $5 ~ /^last_ack=[0-9]+$/ && substr($5,10)+0 >= 32 && $6 ~ /^irq_sp=0x[0-9a-f]+$/ && !stack[$6]++) smp_records++
         else if ($1 == "P4_SMP_ATOMIC" && smp_records == 3 && $2 == "ops=20000" && $3 == "initial=4294962295" && $4 == "final=4294982295") smp_records++
         else if ($1 == "P4_SMP_FIFO" && (smp_records == 4 || smp_records == 5) && direction != "" && !fifo[direction]++ && $4 ~ /^msip_acks=[1-9][0-9]*$/ && $5 == "order=low_busy,high,low_resume" && $6 == "timer_irq=masked") smp_records++
         else if ($1 == "P4_SMP_OK" && smp_records == 6) smp_records++
@@ -71,6 +75,7 @@ function clic_histogram(line, min, max, sections, bounds, counts, n, i, sum, fir
         if (step != stage["P4_CLIC_NESTED_START"] || ($2 != "mode=nested" && $2 != "mode=masked") || $3 != "samples=32" || $4 != "hz=16000000" || $5 !~ /^min_ticks=[0-9]+$/ || $6 !~ /^max_ticks=[0-9]+$/ || !clic_histogram($0, substr($5,11)+0, substr($6,11)+0)) bad = 1
         if (++clic_records != ($2 == "mode=nested" ? 2 : 4)) bad = 1
     }
+    if ($1 ~ /^RV32F_/ && (!rv32f || step != stage["P4_CUMULATIVE_START"])) bad = 1
     if ($1 == "RV32_NOHZ_LATENCY_OK") nohz++
     if ($1 == "UART_SCHED") {
         if (($2 != "mode=idle" && $2 != "mode=requests") || $3 != "period_ms=10" || $4 != "threshold_us=15000" || $5 != "samples=100" || $6 !~ /^max_us=[0-9]+$/ || substr($6, 8) + 0 > 15000 || $7 != "overruns=0" || $8 !~ /^inference_wakes=[0-9]+$/ || NF != 8) bad = 1
@@ -95,6 +100,9 @@ END {
         exit 1
     }
 }' "$log"
+if ((rv32f)); then
+    bash scripts/riscv32/check-rv32f-log.sh "$cpus" "$log"
+fi
 P4_PROBE=sched RV32_NOHZ_PROBE=1 bash scripts/p4/hello.sh check-log "$log"
 P4_PROBE=model RV32_NOHZ_PROBE=0 bash scripts/p4/hello.sh check-log "$log"
 echo 'P4 cumulative boot and UART log passed'

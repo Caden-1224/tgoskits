@@ -34,6 +34,15 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 检查。请求窗口未收满时可提高 `-MaxBoundaryRequests`，不会改变板端采样数或门槛。
 单独的模型和调度入口仍用原配置。
 
+### 可选：双核 RV32F 硬浮点
+
+`scripts/p4/build-cumulative.sh --hard-float` 生成
+`target/p4/cumulative-smp-rv32f/p4-cumulative-smp-rv32f.bin`（RV32IMAFC/ILP32F）。
+按相同的流程烧录、采集，然后用 `scripts/p4/check-cumulative.sh --hard-float cumulative-serial.log`
+离线验收。它还要求 CPU0、CPU1 分别在主动让出和定时器抢占后通过 FP 状态隔离检查。
+可用 `readelf -h` 检查同一构建的 ELF 标志为 `single-float ABI`，或用
+`scripts/riscv32/check-qemu-rv32f.sh` 在 QEMU 单核上运行相同探针。硬浮点镜像不替换默认软浮点镜像。
+
 裸机 CLIC/固定 1 kHz ISR/定时器寄存器探针和 ESP-IDF 摄像头不能在此运行时原样运行，
 仍走独立配置。此镜像验证 ArceOS 的定时唤醒、节拍恢复和抢占，不用其 tick 计数代替裸机时序；
 累计时延样本也不替代 #41 的受控 A/B。软件定时器和 FreeRTOS C ABI 尚未纳入。

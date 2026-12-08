@@ -1,6 +1,10 @@
 //! ROM direct boot handoff to ArceOS.
 
-core::arch::global_asm!(include_str!("kernel_boot.S"), rust_entry = sym rust_entry);
+core::arch::global_asm!(
+    include_str!("kernel_boot.S"),
+    rust_entry = sym rust_entry,
+    fp_enabled = const cfg!(target_feature = "f") as usize,
+);
 
 extern "C" fn rust_entry() -> ! {
     assert!(crate::supported_revision(), "ESP32-P4 v3.x required");

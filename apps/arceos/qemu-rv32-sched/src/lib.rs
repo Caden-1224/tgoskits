@@ -18,6 +18,14 @@
 
 #[cfg(feature = "nohz-probe")]
 mod nohz_probe;
+#[cfg(all(target_arch = "riscv32", target_feature = "f", feature = "rv32f-probe"))]
+mod rv32f_probe;
+#[cfg(all(
+    target_arch = "riscv32",
+    not(target_feature = "f"),
+    feature = "rv32f-probe"
+))]
+compile_error!("rv32f-probe requires the RV32F target");
 #[cfg(all(
     target_arch = "riscv32",
     feature = "queue-irq-probe",
@@ -528,6 +536,9 @@ fn print_summary(name: &str, task: &TaskStats) {
 
 /// Run the FIFO demo and the configured RR/NOHZ regression phases.
 pub fn run() {
+    #[cfg(all(target_arch = "riscv32", target_feature = "f", feature = "rv32f-probe"))]
+    rv32f_probe::run();
+
     // RV32 bare boot has no guest command line; the gate selects the probe at build time.
     #[cfg(all(feature = "fifo-spawn-probe", not(feature = "esp32p4")))]
     if matches!(option_env!("QEMU_RV32_FIFO_SPAWN_PROBE"), Some("1")) {

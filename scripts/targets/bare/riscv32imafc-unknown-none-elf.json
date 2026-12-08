@@ -10,7 +10,7 @@
   "linker-flavor": "gnu-lld",
   "llvm-abiname": "ilp32f",
   "llvm-target": "riscv32",
-  "max-atomic-width": 32,
+  "max-atomic-width": 64,
   "metadata": {
     "description": "Bare RISC-V (RV32IMAFC ISA)",
     "host_tools": false,

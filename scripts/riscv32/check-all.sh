@@ -20,7 +20,8 @@ for check in \
     check-qemu-rv32-timer.sh \
     check-qemu-rv32-freertos.sh \
     check-qemu-rv32-fixed-sched.sh \
-    check-qemu-rv32-wake-latency.sh; do
+    check-qemu-rv32-wake-latency.sh \
+    check-qemu-rv32f.sh; do
     echo "==> $check"
     "./scripts/riscv32/$check"
 done

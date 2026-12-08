@@ -390,6 +390,33 @@ uboot_config = "configs/uboot-aarch64.toml"
 }
 
 #[test]
+fn arceos_rv32f_target_preserves_the_soft_float_default() {
+    let hard_float = "riscv32imafc-unknown-none-elf";
+    for arch in [None, Some("riscv32".to_owned())] {
+        assert_eq!(
+            super::super::arch::resolve_arceos_arch_and_target(arch, Some(hard_float.to_owned()))
+                .unwrap(),
+            ("riscv32".to_owned(), hard_float.to_owned())
+        );
+    }
+    assert!(
+        super::super::arch::resolve_arceos_arch_and_target(
+            Some("riscv64".to_owned()),
+            Some(hard_float.to_owned())
+        )
+        .is_err()
+    );
+    assert_eq!(
+        super::super::arch::resolve_arceos_arch_and_target(Some("riscv32".to_owned()), None)
+            .unwrap(),
+        (
+            "riscv32".to_owned(),
+            ax_config::boards::TARGET_RISCV32.to_owned()
+        )
+    );
+}
+
+#[test]
 fn riscv32_is_recognized_as_a_bare_only_architecture() {
     assert_eq!(
         arch_for_target_checked(ax_config::boards::TARGET_RISCV32).unwrap(),

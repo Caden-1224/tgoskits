@@ -7,7 +7,8 @@
  * runtime anchor exists in this bootstrap slice.
  */
 
-.equ FRAME_SIZE, 144
+.equ INTEGER_FRAME_SIZE, 144
+.equ FRAME_SIZE, INTEGER_FRAME_SIZE + FP_TRAP_BYTES
 .equ RA_OFF, 4
 .equ SP_OFF, 8
 .equ GP_OFF, 12
@@ -93,8 +94,10 @@ __axplat_trap_vector:
     csrr    t0, mtval
     sw      t0, MTVAL_OFF(sp)
 
+    save_trap_fp INTEGER_FRAME_SIZE
     mv      a0, sp
     call    {trap_handler}
+    restore_trap_fp INTEGER_FRAME_SIZE
 
     lw      t0, MSTATUS_OFF(sp)
     csrw    mstatus, t0

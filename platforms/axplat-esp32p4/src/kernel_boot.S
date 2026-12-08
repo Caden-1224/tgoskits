@@ -33,6 +33,11 @@ _head:
     addi t0, t0, 4
     j .Lbss
 .Lenter:
+    .if {fp_enabled}
+    li t0, 0x6000
+    csrs mstatus, t0
+    csrwi fcsr, 0
+    .endif
     tail {rust_entry}
 .Lpark:
     wfi

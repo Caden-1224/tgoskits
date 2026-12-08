@@ -1,0 +1,4 @@
+# Explicit RV32F / ILP32F build; ordinary QEMU RV32 stays soft-float.
+target = "riscv32imafc-unknown-none-elf"
+freestanding = true
+features = ["arceos-bare", "rv32f-probe"]

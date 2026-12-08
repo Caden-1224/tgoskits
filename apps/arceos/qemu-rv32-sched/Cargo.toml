@@ -9,6 +9,7 @@ default = ["arceos-bare"]
 arceos-bare = ["dep:ax-std", "ax-std/arceos-bare", "ax-std/qperf-metrics"]
 fifo-spawn-probe = ["arceos-bare", "dep:ax-runtime", "ax-runtime/scheduler-tick-pause"]
 nohz-probe = ["arceos-bare", "dep:ax-runtime", "ax-runtime/idle-clockevent-probe"]
+rv32f-probe = ["arceos-bare", "dep:ax-runtime"]
 esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
 p4-cumulative = ["esp32p4", "nohz-probe"]
 plic-probe = ["arceos-bare", "dep:axplat-qemu-riscv32"]
@@ -25,3 +26,8 @@ axplat-qemu-riscv32 = { workspace = true, optional = true }
 name = "riscv32-plic"
 target = "riscv32imac-unknown-none-elf"
 features = ["plic-probe", "queue-irq-probe"]
+
+[[package.metadata.clippy.configurations]]
+name = "riscv32f"
+target = "riscv32imafc-unknown-none-elf"
+features = ["rv32f-probe"]

@@ -2,9 +2,9 @@
     .balign 64
     .global p4_clic_nested_entry
 p4_clic_nested_entry:
-    // C ABI: save the interrupted caller-saved integer registers. The Rust
-    // handler uses no FP, preserves s0..s11, and does not change gp or tp.
-    addi sp, sp, -80
+    .equ NESTED_INTEGER_FRAME_SIZE, 80
+    // Preserve the caller-saved integer state before calling Rust.
+    addi sp, sp, -(NESTED_INTEGER_FRAME_SIZE + FP_TRAP_BYTES)
     sw ra, 0(sp)
     sw t0, 4(sp)
     sw t1, 8(sp)
@@ -25,7 +25,17 @@ p4_clic_nested_entry:
     csrr a0, mcause
     sw t0, 64(sp)
     sw a0, 68(sp)
+    .if {fp_enabled}
+    csrr t0, mstatus
+    sw t0, 72(sp)
+    .endif
+    save_trap_fp NESTED_INTEGER_FRAME_SIZE
     call {dispatch}
+    restore_trap_fp NESTED_INTEGER_FRAME_SIZE
+    .if {fp_enabled}
+    lw t0, 72(sp)
+    csrw mstatus, t0
+    .endif
 
     // With MIE clear, restore this frame's own return PC and CLIC MPIL,
     // MPIE and MPP. The inner mret restored the low ISR's active MIL but
@@ -50,5 +60,5 @@ p4_clic_nested_entry:
     lw a5, 52(sp)
     lw a6, 56(sp)
     lw a7, 60(sp)
-    addi sp, sp, 80
+    addi sp, sp, NESTED_INTEGER_FRAME_SIZE + FP_TRAP_BYTES
     mret

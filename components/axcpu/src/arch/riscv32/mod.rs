@@ -31,5 +31,5 @@ compile_error!("riscv32 M-mode exception-table support is not implemented yet");
 compile_error!("riscv32 M-mode user-space support is not implemented yet");
 #[cfg(feature = "virtualization")]
 compile_error!("riscv32 M-mode virtualization support is not implemented yet");
-#[cfg(feature = "fp-simd")]
-compile_error!("riscv32 M-mode floating-point context switching is not implemented yet");
+#[cfg(all(feature = "fp-simd", not(target_feature = "f")))]
+compile_error!("RV32 fp-simd requires an F-enabled hard-float target");

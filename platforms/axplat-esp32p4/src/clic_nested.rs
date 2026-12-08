@@ -59,9 +59,15 @@ static HIGH_LATCH: AtomicU32 = AtomicU32::new(0);
 static LOW_EXIT_PENDING: AtomicU32 = AtomicU32::new(0);
 static SNAPSHOTS: [[AtomicU32; 4]; 3] = [const { [const { AtomicU32::new(0) }; 4] }; 3];
 
-// SAFETY: The 64-byte-aligned vector saves the integer C ABI caller-saved state and
-// its own mepc/mcause before dispatch. The dispatch path is integer-only and never switches stacks.
-global_asm!(include_str!("clic_nested.S"), dispatch = sym dispatch);
+// The vector saves its return CSRs, caller-saved integer state, and (for an
+// F-enabled target) FP state. Dispatch never switches stacks here.
+global_asm!(
+    include_str!("../../rv32-f-trap.S"),
+    include_str!("clic_nested.S"),
+    ".purgem save_trap_fp", ".purgem restore_trap_fp",
+    fp_enabled = const cfg!(target_feature = "f") as usize,
+    dispatch = sym dispatch,
+);
 
 unsafe extern "C" {
     fn p4_clic_nested_entry();
@@ -297,20 +303,47 @@ fn low_handler() {
         abort_probe(b"TARGET1 deadline passed during arming");
     }
 
-    let previous_status: u32;
-    // SAFETY: The low frame is already saved, its level source is acknowledged, and
-    // only the high route can nest. This fixed loop and CSR close are identical in both modes.
+    let (previous_status, fp_ok): (u32, u32);
+    // SAFETY: Only the high route can nest. On RV32F, keep a caller-saved FP
+    // sentinel live across the window, then put the compiler's FP state back.
     unsafe {
         asm!(
+            ".if {fp_enabled}",
+            "fmv.x.w {saved_fp}, ft0",
+            "li {fp_ok}, 0x3f800000",
+            "fmv.w.x ft0, {fp_ok}",
+            "li {fp_ok}, 0x21",
+            "fscsr {saved_fcsr}, {fp_ok}",
+            ".endif",
             "fence iorw, iorw",
             "csrsi mstatus, 8",
             "2: addi {remaining}, {remaining}, -1",
             "bnez {remaining}, 2b",
             "csrrci {previous_status}, mstatus, 8",
+            "li {fp_ok}, 1",
+            ".if {fp_enabled}",
+            "frcsr {observed}",
+            "xori {observed}, {observed}, 0x21",
+            "bnez {observed}, 3f",
+            "fmv.x.w {observed}, ft0",
+            "li {fp_ok}, 0x3f800000",
+            "xor {observed}, {observed}, {fp_ok}",
+            "3: seqz {fp_ok}, {observed}",
+            "fmv.w.x ft0, {saved_fp}",
+            "fscsr {saved_fcsr}",
+            ".endif",
+            fp_enabled = const cfg!(target_feature = "f") as usize,
             remaining = inout(reg) LOW_ITERATIONS => _,
             previous_status = lateout(reg) previous_status,
+            fp_ok = out(reg) fp_ok,
+            saved_fp = out(reg) _,
+            saved_fcsr = out(reg) _,
+            observed = out(reg) _,
             options(nostack),
         );
+    }
+    if fp_ok == 0 {
+        abort_probe(b"nested IRQ corrupted FP state");
     }
     let mut resumed = read_csrs();
     resumed[3] = previous_status;
@@ -325,6 +358,19 @@ fn high_handler() {
     mark(HIGH_ENTER);
     save_snapshot(1, read_csrs());
     acknowledge(TARGET1);
+    #[cfg(target_feature = "f")]
+    {
+        let old: u32;
+        // SAFETY: The vector owns the interrupted FP state. ft0 is scratch,
+        // and the return path restores fcsr including the low ISR's flags.
+        unsafe {
+            asm!("fmv.w.x ft0, zero", "fscsr {old}, {dirty}",
+                old = out(reg) old, dirty = in(reg) 0x43_u32, out("ft0") _, options(nostack));
+        }
+        if old != 0 {
+            abort_probe(b"IRQ inherited the interrupted fcsr");
+        }
+    }
     mark(HIGH_LEAVE);
 }
 

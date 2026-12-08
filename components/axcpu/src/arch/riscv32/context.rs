@@ -11,11 +11,10 @@ use ax_memory_addr::VirtAddr;
 #[cfg(feature = "context")]
 use crate::{KernelTlsBase, TaskLocalState, context::TaskAnchor};
 
-/// Floating-point state placeholder for a machine-mode hart.
+/// Raw RV32F register image (single-precision register bit patterns).
 ///
-/// RV32 M-mode FP context switching is not implemented in this slice; enabling
-/// the `fp-simd` feature fails in the backend module instead of silently
-/// dropping FP registers.
+/// The cooperative context stores only ABI-preserved registers; asynchronous
+/// traps save the complete FP image separately on the interrupted stack.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FpState {
@@ -229,6 +228,9 @@ pub struct TaskContext {
     pub mepc: usize,
     /// Machine status register saved by the handoff.
     pub mstatus: usize,
+    // ILP32F callee-saved registers fs0..fs11, followed by the task's fcsr.
+    #[cfg(target_feature = "f")]
+    fp_saved: [u32; 13],
 }
 
 #[cfg(feature = "context")]
@@ -243,7 +245,10 @@ const _: () = {
             == offset_of!(TaskContext, task_local) + 2 * size_of::<usize>()
     );
     // ra, sp, s0..s11, the two current/TLS words, mepc and mstatus.
-    assert!(size_of::<TaskContext>() == 18 * size_of::<usize>());
+    assert!(
+        size_of::<TaskContext>()
+            == 18 * size_of::<usize>() + if cfg!(target_feature = "f") { 52 } else { 0 }
+    );
     assert!(offset_of!(TaskContext, mepc) == 16 * size_of::<usize>());
     assert!(offset_of!(TaskContext, mstatus) == 17 * size_of::<usize>());
 };
@@ -265,6 +270,12 @@ impl TaskContext {
         self.ra = entry;
         self.mepc = entry;
         self.mstatus = MSTATUS_MPP_MACHINE;
+        #[cfg(target_feature = "f")]
+        {
+            // FS stays enabled for all hard-float code, including the scheduler.
+            self.mstatus |= 3 << 13;
+            self.fp_saved = [0; 13];
+        }
         self.task_local.set_kernel_tls(tls_area);
     }
 
@@ -281,7 +292,7 @@ impl TaskContext {
     /// Completes any architecture-specific work before current-context publication.
     pub fn prepare_switch_to(&mut self, _next_ctx: &Self) {}
 
-    /// Performs only the final GPR/current/TLS transfer.
+    /// Performs the final integer, current/TLS and optional RV32F state transfer.
     ///
     /// # Safety
     ///
@@ -338,6 +349,39 @@ unsafe extern "C" fn context_switch_raw(_current_task: &mut TaskContext, _next_t
         csrr    t0, mstatus
         STR     t0, a0, {mstatus_index}
 
+        .if {fp_enabled}
+        // The caller-saved FP registers are protected by an asynchronous trap,
+        // or by the compiler's normal call ABI. Preserve the callee state here.
+        fsw     fs0,  {fp_offset}+0(a0)
+        fsw     fs1,  {fp_offset}+4(a0)
+        fsw     fs2,  {fp_offset}+8(a0)
+        fsw     fs3,  {fp_offset}+12(a0)
+        fsw     fs4,  {fp_offset}+16(a0)
+        fsw     fs5,  {fp_offset}+20(a0)
+        fsw     fs6,  {fp_offset}+24(a0)
+        fsw     fs7,  {fp_offset}+28(a0)
+        fsw     fs8,  {fp_offset}+32(a0)
+        fsw     fs9,  {fp_offset}+36(a0)
+        fsw     fs10, {fp_offset}+40(a0)
+        fsw     fs11, {fp_offset}+44(a0)
+        frcsr   t0
+        sw      t0, {fp_offset}+48(a0)
+        flw     fs0,  {fp_offset}+0(a1)
+        flw     fs1,  {fp_offset}+4(a1)
+        flw     fs2,  {fp_offset}+8(a1)
+        flw     fs3,  {fp_offset}+12(a1)
+        flw     fs4,  {fp_offset}+16(a1)
+        flw     fs5,  {fp_offset}+20(a1)
+        flw     fs6,  {fp_offset}+24(a1)
+        flw     fs7,  {fp_offset}+28(a1)
+        flw     fs8,  {fp_offset}+32(a1)
+        flw     fs9,  {fp_offset}+36(a1)
+        flw     fs10, {fp_offset}+40(a1)
+        flw     fs11, {fp_offset}+44(a1)
+        lw      t0, {fp_offset}+48(a1)
+        fscsr   t0
+        .endif
+
         // Restore the next task, publishing tp as the last memory-derived word.
         LDR     s11, a1, {s11_index}
         LDR     s10, a1, {s10_index}
@@ -384,6 +428,8 @@ unsafe extern "C" fn context_switch_raw(_current_task: &mut TaskContext, _next_t
         tp_index = const TP_INDEX,
         mpp_machine = const MSTATUS_MPP_MACHINE,
         mepc_index = const offset_of!(TaskContext, mepc) / size_of::<usize>(),
+        fp_enabled = const cfg!(target_feature = "f") as usize,
+        fp_offset = const (offset_of!(TaskContext, mstatus) + size_of::<usize>()),
         mstatus_index = const offset_of!(TaskContext, mstatus) / size_of::<usize>(),
     )
 }

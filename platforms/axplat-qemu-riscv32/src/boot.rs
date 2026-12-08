@@ -1,7 +1,11 @@
 //! Boot entry and handoff to the kernel main function.
 
 #[cfg(target_arch = "riscv32")]
-core::arch::global_asm!(include_str!("boot.S"), rust_entry = sym rust_entry);
+core::arch::global_asm!(
+    include_str!("boot.S"),
+    rust_entry = sym rust_entry,
+    fp_enabled = const cfg!(target_feature = "f") as usize,
+);
 
 /// Enters the kernel main function after the boot stub has cleared BSS,
 /// applied the PIE relative relocations and installed the boot stack.

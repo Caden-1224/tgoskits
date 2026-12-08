@@ -1,5 +1,6 @@
-/* RV32 integer ABI trap frame, plus CLIC interrupt-level restoration. */
-.equ FRAME_SIZE, 144
+/* RV32 integer ABI trap frame, optional FP tail, plus CLIC interrupt-level restoration. */
+.equ INTEGER_FRAME_SIZE, 144
+.equ FRAME_SIZE, INTEGER_FRAME_SIZE + FP_TRAP_BYTES
 .equ RA_OFF, 4
 .equ SP_OFF, 8
 .equ GP_OFF, 12
@@ -86,6 +87,8 @@ __axplat_trap_vector:
     csrr    t0, mtval
     sw      t0, MTVAL_OFF(sp)
 
+    save_trap_fp INTEGER_FRAME_SIZE
+
     /* Release CLIC MIL before Rust can switch stacks. Return to the local
      * trampoline with MIE still clear (MPIE=0), then use the saved trap
      * state for the final return to the interrupted code. */
@@ -97,6 +100,7 @@ __axplat_trap_vector:
 .Ldispatch:
     mv      a0, sp
     call    {trap_handler}
+    restore_trap_fp INTEGER_FRAME_SIZE
 
     lw      t0, MCAUSE_OFF(sp)
     csrw    mcause, t0

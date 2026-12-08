@@ -9,6 +9,7 @@ default = ["arceos-bare"]
 arceos-bare = ["dep:ax-std", "ax-std/arceos-bare"]
 esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
 p4-cumulative = ["esp32p4", "dep:qemu-rv32-sched", "dep:rtos-perf", "dep:axplat-esp32p4"]
+rv32f-probe = ["p4-cumulative", "qemu-rv32-sched/rv32f-probe"]
 smp = ["p4-cumulative", "ax-std/smp", "ax-std/ipi", "dep:ax-runtime", "dep:ax-ipi"]
 
 [[package.metadata.clippy.configurations]]
@@ -19,6 +20,12 @@ target = "riscv32imac-unknown-none-elf"
 name = "esp32p4"
 features = ["p4-cumulative"]
 target = "riscv32imac-unknown-none-elf"
+
+[[package.metadata.clippy.configurations]]
+name = "esp32p4-rv32f"
+features = ["rv32f-probe", "smp"]
+target = "riscv32imafc-unknown-none-elf"
+env = { SMP = "2" }
 
 [dependencies]
 ax-alloc = { workspace = true }

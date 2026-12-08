@@ -77,7 +77,7 @@ scripts/p4/hello.sh check COM5
 
 在仓库根目录执行。`check` 要求 ArceOS 报告 `platform = esp32p4`、三个 FIFO 工作者按 `high,mid,low` 运行、高/中优先级和监控线程抢占忙等中的低优先级线程、输出每任务和全局调度数据，最后恰好一次 `P4_SCHED_OK`。镜像、ELF 和链接 map 保存在 `target/p4/arceos/`。这条路径不支持 `--idf` 或旧 revision；旧探针的 IDF 回退不变。
 
-- **启动与内存**：`os/arceos/configs/esp32p4.toml` 复用 axbuild 的裸机 RV32 构建入口。ROM 直接从 `0x40000000` 映射 flash；magic 后在 `+8` 进入 `_head`。代码和只读数据在 flash 执行或读取（XIP）；保留 `0x2000` 处的失效启动头，避免 ROM 误选旧 IDF。启动代码通过非缓存别名复制 `.data` 到 L2MEM、清 `.bss` 并安装单核 CPU-local 区。启动栈 32 KiB；其余栈和堆也只使用 `0x4ff80000..0x4ffa96b0`，不需要 PSRAM。目标用 RV32IMAC 软浮点 ABI：P4 有 F 扩展，但当前 RV32 任务切换不保存 FP 寄存器。
+- **启动与内存**：`os/arceos/configs/esp32p4.toml` 复用 axbuild 的裸机 RV32 构建入口。ROM 直接从 `0x40000000` 映射 flash；magic 后在 `+8` 进入 `_head`。代码和只读数据在 flash 执行或读取（XIP）；保留 `0x2000` 处的失效启动头，避免 ROM 误选旧 IDF。启动代码通过非缓存别名复制 `.data` 到 L2MEM、清 `.bss` 并安装单核 CPU-local 区。启动栈 32 KiB；其余栈和堆也只使用 `0x4ff80000..0x4ffa96b0`，不需要 PSRAM。目标默认用 RV32IMAC/ILP32；另有显式 RV32IMAFC/ILP32F 双核验收配置，不替换默认镜像。参见[应用构建和验收](../../apps/arceos/p4-model-demo/README.md#可选双核-rv32f-硬浮点)。
 - **中断**：运行时复用 SYSTIMER/CLIC 单源路由，按 ArceOS clockevent 的绝对 deadline 设置单次比较器（调度 tick 配置 1 ms）；已过期 deadline 至少延后一个 SYSTIMER tick。不使用测量探针的固定周期 ISR。RV32 trap 入口在任务栈保存整数寄存器和机器 CSR；先以 MIE 关闭的 `mret` 退出 CLIC 的活动等级，再进入公共 IRQ dispatch，避免切去另一任务后旧 CLIC 等级屏蔽同源中断。最终返回恢复原 `mcause`、`mstatus`、`mepc`。不支持 CPU1、嵌套中断或用户态。
 - **调度**：复用 `qemu-rv32-sched` 的 FIFO 场景，不在 P4 上运行 QEMU 的 RR 阶段。单独验证等待队列选择（`WAKE_ORDER=high,mid,low`），再让三个任务按 `READY_ORDER=low,mid,high` 全部就绪，最后验证 run queue 按优先级分派。调度表容量 32，服务线程与 demo 线程使用 8 KiB 栈。`runs` 是任务体入口次数（监控为采样轮数）；`run_wall_ns` 是墙钟时间（忙等任务包含被抢占的时间），不是 CPU 执行时间。`wake_latency_ns` 是软件睡眠到期至恢复的延迟，不是硬件 IRQ 响应时间；未做定时睡眠的任务显示 `N/A`。`SCHED_SWITCHES` 是全局切换快照。不同平台的主频、时钟与串口开销不同，不能用绝对值横比性能。
 

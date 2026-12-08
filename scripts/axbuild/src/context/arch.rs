@@ -171,6 +171,10 @@ pub(crate) fn arch_spec(arch: &str) -> Option<&'static ArchSpec> {
 }
 
 pub(crate) fn arch_spec_for_target(target: &str) -> Option<&'static ArchSpec> {
+    // RV32F is an explicit alternative ABI, not another architecture default.
+    if target == "riscv32imafc-unknown-none-elf" {
+        return arch_spec("riscv32");
+    }
     ARCH_SPECS.iter().find(|spec| spec.target == target)
 }
 
@@ -301,7 +305,7 @@ fn resolve_arch_and_target(
     match (arch, target) {
         (Some(arch), Some(target)) => {
             let expected_target = target_for_arch_checked_impl(&arch, component)?;
-            if target != expected_target {
+            if arch_for_target(&target) != Some(arch.as_str()) {
                 anyhow::bail!(
                     "{component} arch `{arch}` maps to target `{expected_target}`, but got \
                      `{target}`"

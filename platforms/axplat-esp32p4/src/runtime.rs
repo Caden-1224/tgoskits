@@ -433,7 +433,13 @@ const _: () = {
     assert!(offset_of!(TrapFrame, mtval) == 140);
 };
 
-global_asm!(include_str!("kernel_trap.S"), trap_handler = sym trap_handler);
+global_asm!(
+    include_str!("../../rv32-f-trap.S"),
+    include_str!("kernel_trap.S"),
+    ".purgem save_trap_fp", ".purgem restore_trap_fp",
+    fp_enabled = const cfg!(target_feature = "f") as usize,
+    trap_handler = sym trap_handler,
+);
 unsafe extern "C" {
     fn __axplat_trap_vector();
 }

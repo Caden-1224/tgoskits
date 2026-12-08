@@ -56,6 +56,11 @@ _start:
 4:
     lla     sp, __cpu0_stack_top
 
+    .if {fp_enabled}
+    li      t0, 0x6000
+    csrs    mstatus, t0
+    csrwi   fcsr, 0
+    .endif
     mv      a0, s0
     mv      a1, s1
     call    {rust_entry}

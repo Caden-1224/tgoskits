@@ -41,12 +41,18 @@ global_asm!(
     "bne t0, t1, 1f",
     "lla sp, __cpu1_stack_top",
     "fence.i",
+    ".if {fp_enabled}",
+    "li t0, 0x6000",
+    "csrs mstatus, t0",
+    "csrwi fcsr, 0",
+    ".endif",
     "tail {secondary}",
     "1: wfi",
     "j 1b",
     ".option pop",
     ".previous",
     secondary = sym secondary_entry,
+    fp_enabled = const cfg!(target_feature = "f") as usize,
 );
 
 pub(crate) fn boot_secondary(cpu_id: usize) {

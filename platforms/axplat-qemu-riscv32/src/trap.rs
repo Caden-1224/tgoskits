@@ -82,7 +82,12 @@ const _: () = {
     assert!(offset_of!(KernelTrapFrame, mtval) == 140);
 };
 
-core::arch::global_asm!(include_str!("trap.S"), trap_handler = sym trap_handler);
+core::arch::global_asm!(
+    include_str!("../../rv32-f-trap.S"),
+    include_str!("trap.S"),
+    fp_enabled = const cfg!(target_feature = "f") as usize,
+    trap_handler = sym trap_handler,
+);
 
 unsafe extern "C" {
     fn __axplat_trap_vector();

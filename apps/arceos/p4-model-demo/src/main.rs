@@ -7,6 +7,8 @@
 mod line;
 #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
 mod primitives;
+#[cfg(all(target_arch = "riscv32", feature = "smp"))]
+mod smp_probe;
 #[cfg(feature = "esp32p4")]
 mod uart;
 
@@ -788,11 +790,52 @@ fn stack_used(entry: &AtomicUsize, minimum: &AtomicUsize) -> usize {
     }
 }
 
+// The pinned ticker must preempt the UART/model task on the same run queue;
+// request sampling is not a test of two independent tasks on different harts.
+#[cfg(feature = "smp")]
+fn spawn_model_task(
+    name: &str,
+    stack_size: usize,
+    priority: u8,
+    entry: impl FnOnce() + Send + 'static,
+) -> ax_runtime::task::thread::ThreadHandle {
+    use ax_runtime::task::sched::{CpuId, CpuSet, RtPriority, SchedulePolicy};
+
+    let mut affinity = CpuSet::empty(ax_runtime::CPU_CAPACITY);
+    assert!(affinity.insert(CpuId::new(0)));
+    ax_runtime::thread::builder(String::from(name))
+        .stack_size(stack_size)
+        .affinity(affinity)
+        .policy(SchedulePolicy::fifo(RtPriority::new(priority).unwrap()))
+        .spawn(entry)
+        .expect("spawn pinned model task")
+}
+
+#[cfg(not(feature = "smp"))]
+fn spawn_model_task(
+    name: &str,
+    stack_size: usize,
+    priority: u8,
+    entry: impl FnOnce() + Send + 'static,
+) -> thread::JoinHandle<()> {
+    thread::Builder::new()
+        .name(String::from(name))
+        .stack_size(stack_size)
+        .policy(SchedPolicy::Fifo { priority })
+        .spawn(entry)
+        .expect("spawn model task")
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
     #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
     {
         println!("P4_CUMULATIVE_START");
+        #[cfg(feature = "smp")]
+        {
+            smp_probe::run();
+            thread::sleep(Duration::from_millis(200));
+        }
         qemu_rv32_sched::run();
         primitives::run();
         // Joined tasks can still have stacks queued for deferred reclamation.
@@ -848,14 +891,14 @@ pub extern "C" fn main() {
 
     let shared = Arc::new(Shared::new());
     let worker_shared = Arc::clone(&shared);
-    let worker = thread::Builder::new()
-        .name(String::from("model-inference"))
-        .stack_size(WORKER_STACK_SIZE)
-        .policy(SchedPolicy::Fifo {
-            priority: MODEL_PRIORITY,
-        })
-        .spawn(move || inference_worker(worker_shared))
-        .expect("spawn inference worker");
+    let worker = spawn_model_task(
+        "model-inference",
+        WORKER_STACK_SIZE,
+        MODEL_PRIORITY,
+        move || {
+            inference_worker(worker_shared);
+        },
+    );
 
     // Wait in one-second slices so a worker that exits without notifying cannot
     // park main forever; the normal path is woken by `notify_one` immediately.
@@ -886,14 +929,14 @@ pub extern "C" fn main() {
     );
 
     let ticker_shared = Arc::clone(&shared);
-    let ticker = thread::Builder::new()
-        .name(String::from("model-ticker"))
-        .stack_size(TICKER_STACK_SIZE)
-        .policy(SchedPolicy::Fifo {
-            priority: TICKER_PRIORITY,
-        })
-        .spawn(move || ticker(ticker_shared))
-        .expect("spawn ticker");
+    let ticker = spawn_model_task(
+        "model-ticker",
+        TICKER_STACK_SIZE,
+        TICKER_PRIORITY,
+        move || {
+            ticker(ticker_shared);
+        },
+    );
 
     worker.join().expect("join inference worker");
     ticker.join().expect("join ticker");

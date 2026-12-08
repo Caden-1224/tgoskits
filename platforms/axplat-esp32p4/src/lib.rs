@@ -22,6 +22,8 @@ mod atomic;
 mod kernel_boot;
 #[cfg(feature = "arceos")]
 mod runtime;
+#[cfg(feature = "smp")]
+mod smp;
 #[cfg(feature = "arceos")]
 pub use kernel_boot::*;
 
@@ -54,18 +56,30 @@ fn write_reg(addr: usize, value: u32) {
     unsafe { without_provenance_mut::<u32>(addr).write_volatile(value) }
 }
 
+#[cfg(all(target_arch = "riscv32", feature = "smp"))]
+pub use smp::msip_ack_count;
+
 /// Print to the polling UART0 TX console configured by the bootloader.
-pub fn write_bytes(bytes: &[u8]) {
-    for &byte in bytes {
+pub fn write_bytes(mut bytes: &[u8]) {
+    // Drop the device lock and restore MIE between FIFO fills. Waiting for
+    // the wire must not mask the local timer or MSIP for an entire record.
+    while !bytes.is_empty() {
         while (read_reg(UART_STATUS) >> 16) & 0xff >= 128 {
             spin_loop();
         }
-        write_reg(UART0, byte.into());
+        #[cfg(feature = "smp")]
+        let _guard = smp::UART_TX.lock();
+        let room = 128usize.saturating_sub(((read_reg(UART_STATUS) >> 16) & 0xff) as usize);
+        let (chunk, rest) = bytes.split_at(room.min(bytes.len()));
+        for &byte in chunk {
+            write_reg(UART0, byte.into());
+        }
+        bytes = rest;
     }
 }
 
 /// Drain only bytes already present in the polling UART0 RX FIFO.
-/// The caller masks interrupts on HP CPU0 across the count and drain.
+/// The caller serializes the FIFO count and drain across readers.
 #[cfg(feature = "arceos")]
 fn read_bytes(bytes: &mut [u8]) -> usize {
     // ESP-IDF P4 UART_STATUS.RXFIFO_CNT [7:0], UART_FIFO.RXFIFO_RD_BYTE [7:0].

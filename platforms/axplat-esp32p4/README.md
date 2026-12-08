@@ -6,9 +6,9 @@
 
 P4 交付镜像必须累计：每张新增 P4 功能的票都从上一版已验收镜像的配置出发，保留同目标下已验收、可共存的功能和回归入口，加入新功能。实板验收用**同一次构建、同一个镜像 SHA-256**验证新项和保留下来的回归项；可以在同一镜像中分阶段运行，不要求同时打开所有功能，也不要求在主演示里逐项展示。归档提交、构建配置、镜像哈希、验证覆盖和原始日志；只通过新功能的独立探针不算通过累计验收。
 
-裸机 bring-up、隔离 A/B 和故障定位仍可以构建独立探针。SMP/单核、软硬浮点、裸机/ArceOS 等确实不能用同一构建配置验证的模式，各自沿用其累计基线；新配置从同一提交保留可共存的功能。分开验收时记录具体冲突、覆盖范围和实板记录；默认单核行为不因加入可选阶段而改变。
+裸机 bring-up、隔离 A/B 和故障定位仍可以构建独立探针。不同构建配置（如软硬浮点、裸机/ArceOS）分开验收时，记录具体冲突、覆盖范围和实板记录。P4 ArceOS 累计镜像默认双核；单核保留显式回归入口。裸机探针和 QEMU RV32 的默认配置不变。
 
-当前 ArceOS 单核累计构建和串口检查见[累计镜像使用说明](../../apps/arceos/p4-model-demo/README.md#p4-累计验收镜像)。
+构建与串口检查见[累计镜像使用说明](../../apps/arceos/p4-model-demo/README.md#p4-累计验收镜像)。
 
 ## 构建、烧录、监控
 
@@ -80,6 +80,16 @@ scripts/p4/hello.sh check COM5
 - **启动与内存**：`os/arceos/configs/esp32p4.toml` 复用 axbuild 的裸机 RV32 构建入口。ROM 直接从 `0x40000000` 映射 flash；magic 后在 `+8` 进入 `_head`。代码和只读数据在 flash 执行或读取（XIP）；保留 `0x2000` 处的失效启动头，避免 ROM 误选旧 IDF。启动代码通过非缓存别名复制 `.data` 到 L2MEM、清 `.bss` 并安装单核 CPU-local 区。启动栈 32 KiB；其余栈和堆也只使用 `0x4ff80000..0x4ffa96b0`，不需要 PSRAM。目标用 RV32IMAC 软浮点 ABI：P4 有 F 扩展，但当前 RV32 任务切换不保存 FP 寄存器。
 - **中断**：运行时复用 SYSTIMER/CLIC 单源路由，按 ArceOS clockevent 的绝对 deadline 设置单次比较器（调度 tick 配置 1 ms）；已过期 deadline 至少延后一个 SYSTIMER tick。不使用测量探针的固定周期 ISR。RV32 trap 入口在任务栈保存整数寄存器和机器 CSR；先以 MIE 关闭的 `mret` 退出 CLIC 的活动等级，再进入公共 IRQ dispatch，避免切去另一任务后旧 CLIC 等级屏蔽同源中断。最终返回恢复原 `mcause`、`mstatus`、`mepc`。不支持 CPU1、嵌套中断或用户态。
 - **调度**：复用 `qemu-rv32-sched` 的 FIFO 场景，不在 P4 上运行 QEMU 的 RR 阶段。单独验证等待队列选择（`WAKE_ORDER=high,mid,low`），再让三个任务按 `READY_ORDER=low,mid,high` 全部就绪，最后验证 run queue 按优先级分派。调度表容量 32，服务线程与 demo 线程使用 8 KiB 栈。`runs` 是任务体入口次数（监控为采样轮数）；`run_wall_ns` 是墙钟时间（忙等任务包含被抢占的时间），不是 CPU 执行时间。`wake_latency_ns` 是软件睡眠到期至恢复的延迟，不是硬件 IRQ 响应时间；未做定时睡眠的任务显示 `N/A`。`SCHED_SWITCHES` 是全局切换快照。不同平台的主频、时钟与串口开销不同，不能用绝对值横比性能。
+
+### HP 双核
+
+`ax-hal` 要求双核累计镜像同时启用 P4 `smp` 和 `--smp 2`。以下与前节的独立单核 FIFO 探针配置不同。
+
+- **CPU1 入口**：[ESP-IDF `start_other_core()`](https://github.com/espressif/esp-idf/blob/c5e7775/components/esp_system/port/cpu_start.c) 先解除 CPU1 stall，再打开时钟、解除复位，最后以 [`ets_set_appcpu_boot_addr`](https://github.com/espressif/esp-idf/blob/c5e7775/components/esp_rom/esp32p4/ld/esp32p4.rom.ld)（`0x4fc000a8`）设置入口。[P4 `cpu_utility_ll.h`](https://github.com/espressif/esp-idf/blob/c5e7775/components/hal/esp32p4/include/hal/cpu_utility_ll.h) 用 PMU 的 `hpcore1_stall_code = 0xff` 解除 stall，并等待 `CORE1_CORESTALLED_ST` 清零。CPU0 为固定双核拓扑在 L2MEM 预留两份按模板对齐的 CPU-local 存储；候选启动栈分别为 16 KiB、8 KiB。CPU1 从内部 RAM 入口校验 `mhartid`，再进入 flash XIP 安装自己的 CLIC 向量、绑定已初始化的 CPU-local 区并交给 `rust_main_secondary()`。
+- **MSIP**：[ESP32-P4 TRM](https://www.espressif.com/sites/default/files/documentation/esp32-p4_technical_reference_manual_en.pdf) §2.8、§2.9.3：从发送核看，本核 CLINT MSIP 为 `0x2000_0000`，对端为 `0x2001_0000`，不是按绝对 hart ID 索引。写 bit 0 置位，接收核通过自己的 `clicintie[3]` 启用 CLIC 3；在公共 IRQ 分派前通过本核 MSIP 写零清源，并按设备与共享内存语义排序。不经外设中断矩阵；ESP-IDF `crosscore_int.c` 的 `FROM_CPU_INTRn` 是另一条路径。
+- **共享设备与原子操作**：候选对 [`rv32-m-atomic.rs`](../rv32-m-atomic.rs) 的 64 位操作同时关闭本核 MIE 和获取共享的 32 位原子锁。两核分别使用 SYSTIMER TARGET0、TARGET1；共享配置和 UNIT0 快照在同一 IRQ-save 锁下操作。轮询 UART 的 TX 写入和 RX 计数／读取分别串行化。
+
+ESP32-P4 v3.2 实板上，同一双核镜像通过 CLIC 对照、双向各 32 次 MSIP、跨 32 位进位的 20,000 次原子累加及屏蔽目标核定时器 IRQ 后的双向 FIFO 抢占，也通过既有 FIFO、NOHZ、性能、唤醒分析、模型和串口调度门禁。CPU0 的应用入口在启动初始化函数返回后才运行，以免保留启动帧挤占同一栈上的 M-mode IRQ 空间。单独的 `P4_SMP_OK` 不代替累计验收。
 
 ## 性能基准（独立镜像）
 

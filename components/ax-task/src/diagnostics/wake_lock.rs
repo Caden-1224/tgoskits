@@ -2,10 +2,12 @@
 
 use core::{
     arch::asm,
-    sync::atomic::{AtomicU32, Ordering::Relaxed},
+    sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed},
 };
 
-static ENABLED: AtomicU32 = AtomicU32::new(0);
+use super::wake_latency::{SampleSlot, on_measured_hart};
+
+static OWNER_HART: AtomicUsize = AtomicUsize::new(0);
 static LOCKS: AtomicU32 = AtomicU32::new(0);
 static CONTENDED: AtomicU32 = AtomicU32::new(0);
 static WAIT_MAX: AtomicU32 = AtomicU32::new(0);
@@ -33,8 +35,14 @@ pub struct LockTiming {
     pub hard_irq_max: u32,
 }
 
-/// Enables cycle recording for one sleep, on a single CPU with `mcycle` enabled.
-pub fn arm() {
+/// Exclusive lock timing for one sleep; drop it to cancel.
+#[must_use]
+pub struct Sample(SampleSlot);
+
+/// Enables cycle recording for one sleep. The caller must stay on this CPU
+/// with `mcycle` enabled.
+pub fn arm() -> Sample {
+    let slot = SampleSlot::reserve(&OWNER_HART);
     for counter in [
         &LOCKS,
         &CONTENDED,
@@ -47,19 +55,22 @@ pub fn arm() {
     ] {
         counter.store(0, Relaxed);
     }
-    ENABLED.store(1, Relaxed);
+    slot.start();
+    Sample(slot)
 }
 
-/// Stops recording and returns the sample, without sorting or printing.
-pub fn finish() -> LockTiming {
-    ENABLED.store(0, Relaxed);
-    LockTiming {
-        locks: LOCKS.load(Relaxed),
-        contended: CONTENDED.load(Relaxed),
-        wait_max: WAIT_MAX.load(Relaxed),
-        hold_max: HOLD_MAX.load(Relaxed),
-        task_irq_max: TASK_IRQ_MAX.load(Relaxed),
-        hard_irq_max: HARD_IRQ_MAX.load(Relaxed),
+impl Sample {
+    /// Stops recording and returns the sample, without sorting or printing.
+    pub fn finish(self) -> LockTiming {
+        self.0.stop();
+        LockTiming {
+            locks: LOCKS.load(Relaxed),
+            contended: CONTENDED.load(Relaxed),
+            wait_max: WAIT_MAX.load(Relaxed),
+            hold_max: HOLD_MAX.load(Relaxed),
+            task_irq_max: TASK_IRQ_MAX.load(Relaxed),
+            hard_irq_max: HARD_IRQ_MAX.load(Relaxed),
+        }
     }
 }
 
@@ -72,7 +83,7 @@ fn cycle() -> u32 {
 }
 
 pub(crate) fn before_lock() -> Option<u32> {
-    (ENABLED.load(Relaxed) != 0).then(cycle)
+    on_measured_hart(&OWNER_HART).then(cycle)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -104,14 +115,14 @@ impl HeldTicket {
 }
 
 fn begin(start: &AtomicU32) {
-    if ENABLED.load(Relaxed) != 0 {
+    if on_measured_hart(&OWNER_HART) {
         // Zero is the inactive sentinel. The low-bit rounding costs at most one cycle.
         start.store(cycle() | 1, Relaxed);
     }
 }
 
 fn end(start: &AtomicU32, max: &AtomicU32) {
-    if ENABLED.load(Relaxed) != 0 {
+    if on_measured_hart(&OWNER_HART) {
         let start = start.swap(0, Relaxed);
         if start != 0 {
             max.fetch_max((cycle() | 1).wrapping_sub(start), Relaxed);
@@ -131,14 +142,14 @@ pub fn task_irq_end() {
 
 /// Starts outer hard-IRQ accounting, after the architecture's trap entry.
 pub fn hard_irq_begin() {
-    if ENABLED.load(Relaxed) != 0 && HARD_IRQ_DEPTH.fetch_add(1, Relaxed) == 0 {
+    if on_measured_hart(&OWNER_HART) && HARD_IRQ_DEPTH.fetch_add(1, Relaxed) == 0 {
         begin(&HARD_IRQ_START);
     }
 }
 
 /// Ends outer hard-IRQ accounting, before return-to-scheduler processing.
 pub fn hard_irq_end() {
-    if ENABLED.load(Relaxed) != 0 && HARD_IRQ_DEPTH.fetch_sub(1, Relaxed) == 1 {
+    if on_measured_hart(&OWNER_HART) && HARD_IRQ_DEPTH.fetch_sub(1, Relaxed) == 1 {
         end(&HARD_IRQ_START, &HARD_IRQ_MAX);
     }
 }

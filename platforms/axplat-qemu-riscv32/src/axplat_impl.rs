@@ -61,6 +61,16 @@ impl InitIf for InitIfImpl {
             core::arch::asm!("csrs mie, {}", in(reg) 1usize << EXTERNAL_IRQ_CAUSE, options(nostack));
         }
     }
+
+    #[cfg(feature = "smp")]
+    fn init_early_secondary(_cpu_id: usize) {
+        unreachable!("the RV32 QEMU platform is single-core")
+    }
+
+    #[cfg(feature = "smp")]
+    fn init_later_secondary(_cpu_id: usize) {
+        unreachable!("the RV32 QEMU platform is single-core")
+    }
 }
 
 struct MemIfImpl;
@@ -205,6 +215,11 @@ impl PowerIf for PowerIfImpl {
     fn cpu_num() -> usize {
         MAX_CPU_NUM
     }
+
+    #[cfg(feature = "smp")]
+    fn cpu_boot(_cpu_id: usize) {
+        unreachable!("the RV32 QEMU platform is single-core")
+    }
 }
 
 struct CpuTopologyImpl;
@@ -280,6 +295,11 @@ impl IrqIf for IrqIfImpl {
     fn init_boot_irqs(_cpu_id: usize) -> Result<(), IrqError> {
         // Static routing was established in InitIf::init_later.
         Ok(())
+    }
+
+    #[cfg(feature = "smp")]
+    fn init_secondary_boot_irqs(_cpu_id: usize) -> Result<(), IrqError> {
+        Err(IrqError::Unsupported)
     }
 
     fn set_enable(irq: IrqId, enabled: bool) -> Result<(), IrqError> {

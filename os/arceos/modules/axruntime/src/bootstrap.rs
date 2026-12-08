@@ -66,6 +66,18 @@ fn initialize_primary_platform(cpu_id: usize, arg: usize) {
 /// secondary cores call [`crate::rust_main_secondary`].
 #[cfg_attr(not(test), ax_plat::main)]
 pub fn rust_main(cpu_id: usize, arg: usize) -> ! {
+    initialize_primary(cpu_id, arg);
+    crate::ax_app_entry();
+    crate::terminate();
+}
+
+// Reclaim the boot-only frame before entering the application on the same
+// bootstrap task. On P4 SMP its live locals would compete with IRQ stack space.
+#[cfg_attr(
+    all(feature = "esp32p4", feature = "smp", target_arch = "riscv32"),
+    inline(never)
+)]
+fn initialize_primary(cpu_id: usize, arg: usize) {
     ax_hal::percpu::init_primary(cpu_id);
     crate::guard::assert_boot_preemption_held();
     // After per-CPU init, before scheduler/IPI/IRQ paths can allocate.
@@ -269,9 +281,6 @@ pub fn rust_main(cpu_id: usize, arg: usize) -> ! {
     crate::fs::online_smp();
 
     crate::cpufreq::start_from_host_bootargs(ax_hal::boot::bootargs());
-
-    crate::ax_app_entry();
-    crate::terminate();
 }
 
 #[cfg(test)]

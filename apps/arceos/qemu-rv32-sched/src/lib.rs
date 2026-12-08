@@ -317,6 +317,67 @@ fn spawn_worker(
         .expect("spawn FIFO worker")
 }
 
+#[cfg(feature = "nohz-probe")]
+fn cpu0_affinity() -> ax_runtime::task::sched::CpuSet {
+    use ax_runtime::task::sched::{CpuId, CpuSet};
+
+    let mut affinity = CpuSet::empty(ax_runtime::CPU_CAPACITY);
+    assert!(affinity.insert(CpuId::new(0)));
+    affinity
+}
+
+fn run_fifo_workers(shared: &Arc<DemoShared>) {
+    #[cfg(feature = "p4-cumulative")]
+    if ax_runtime::CPU_CAPACITY > 1 {
+        use ax_runtime::task::{
+            sched::{RtPriority, SchedulePolicy},
+            thread::current::set_current_thread_affinity,
+        };
+
+        // Keep every contender on one run queue. Running monitor on the
+        // bootstrap stack avoids a fourth 8 KiB allocation on the P4.
+        let affinity = cpu0_affinity();
+        set_current_thread_affinity(affinity.clone()).expect("pin scheduling demo to CPU0");
+        let handles = [
+            ("low", 0, LOW_PRIORITY),
+            ("mid", 1, MID_PRIORITY),
+            ("high", 2, HIGH_PRIORITY),
+        ]
+        .map(|(name, index, priority)| {
+            let shared = Arc::clone(shared);
+            ax_runtime::thread::builder(String::from(name))
+                .stack_size(TASK_STACK_SIZE)
+                .affinity(affinity.clone())
+                .policy(SchedulePolicy::fifo(RtPriority::new(priority).unwrap()))
+                .spawn(move || worker(shared, name, index, priority))
+                .expect("spawn FIFO worker")
+        });
+        let saved = thread::get_current_policy().expect("read main policy");
+        thread::set_current_policy(SchedPolicy::Fair { nice: 0 }).expect("set monitor Fair policy");
+        monitor(Arc::clone(shared));
+        thread::set_current_policy(saved).expect("restore main policy");
+        for handle in handles.into_iter().rev() {
+            assert_eq!(handle.join().expect("join demo task"), 0);
+        }
+        return;
+    }
+
+    let low = spawn_worker(shared, "low", 0, LOW_PRIORITY);
+    let mid = spawn_worker(shared, "mid", 1, MID_PRIORITY);
+    let high = spawn_worker(shared, "high", 2, HIGH_PRIORITY);
+    let monitor_shared = Arc::clone(shared);
+    let monitor_task = thread::Builder::new()
+        .name(String::from("monitor"))
+        .stack_size(TASK_STACK_SIZE)
+        .policy(SchedPolicy::Fair { nice: 0 })
+        .spawn(move || monitor(monitor_shared))
+        .expect("spawn monitor");
+
+    for handle in [high, mid, low, monitor_task] {
+        handle.join().expect("join demo task");
+    }
+}
+
 /// Runs two equal-priority round-robin peers and reports how many non-adjacent
 /// slices each one owned.
 ///
@@ -325,38 +386,70 @@ fn spawn_worker(
 /// would only run after the first one finished, so it would own zero or one
 /// slice; with rotation each peer owns several.
 fn round_robin_phase() {
+    let run_peer = |id, samples: Arc<Mutex<Vec<u8>>>| {
+        move || {
+            let entry = Instant::now();
+            while entry.elapsed() < Duration::from_millis(RR_BUSY_MS) {
+                for _ in 0..RR_SAMPLE_SPINS {
+                    spin_loop();
+                }
+                samples.lock().push(id);
+            }
+        }
+    };
     let samples: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut handles = Vec::new();
-    for id in 0..2u8 {
-        let samples = Arc::clone(&samples);
-        let name = if id == 0 { "rr-a" } else { "rr-b" };
-        handles.push(
-            thread::Builder::new()
-                .name(String::from(name))
-                .stack_size(TASK_STACK_SIZE)
-                .policy(SchedPolicy::RoundRobin {
-                    priority: RR_PRIORITY,
-                    quantum_ms: RR_QUANTUM_MS,
-                })
-                .spawn(move || {
-                    let entry = Instant::now();
-                    while entry.elapsed() < Duration::from_millis(RR_BUSY_MS) {
-                        for _ in 0..RR_SAMPLE_SPINS {
-                            spin_loop();
-                        }
-                        samples.lock().push(id);
-                    }
-                })
-                .expect("spawn round-robin peer"),
-        );
+    let names = ["rr-a", "rr-b"];
+    #[cfg(feature = "p4-cumulative")]
+    if ax_runtime::CPU_CAPACITY > 1 {
+        use ax_runtime::task::sched::{RtPriority, SchedulePolicy};
+
+        let policy = SchedulePolicy::round_robin_with_quantum(
+            RtPriority::new(RR_PRIORITY).unwrap(),
+            RR_QUANTUM_MS * 1_000_000,
+        )
+        .unwrap();
+        let peer = ax_runtime::thread::builder(String::from(names[1]))
+            .stack_size(TASK_STACK_SIZE)
+            .affinity(cpu0_affinity())
+            .policy(policy)
+            .spawn(run_peer(1, Arc::clone(&samples)))
+            .expect("spawn pinned round-robin peer");
+        // The current task is the second equal-priority contender. Reusing its
+        // stack leaves room in the on-chip heap without reducing the workload.
+        let saved = thread::get_current_policy().expect("read main policy");
+        thread::set_current_policy(SchedPolicy::RoundRobin {
+            priority: RR_PRIORITY,
+            quantum_ms: RR_QUANTUM_MS,
+        })
+        .expect("set main round-robin policy");
+        run_peer(0, Arc::clone(&samples))();
+        thread::set_current_policy(saved).expect("restore main policy");
+        assert_eq!(peer.join().expect("join round-robin peer"), 0);
+        check_round_robin_samples(&samples.lock());
+        return;
     }
+
+    let handles = names.map(|name| {
+        let id = u8::from(name == "rr-b");
+        thread::Builder::new()
+            .name(String::from(name))
+            .stack_size(TASK_STACK_SIZE)
+            .policy(SchedPolicy::RoundRobin {
+                priority: RR_PRIORITY,
+                quantum_ms: RR_QUANTUM_MS,
+            })
+            .spawn(run_peer(id, Arc::clone(&samples)))
+            .expect("spawn round-robin peer")
+    });
     for handle in handles {
         handle.join().expect("join round-robin peer");
     }
+    check_round_robin_samples(&samples.lock());
+}
 
-    let samples = samples.lock().clone();
+fn check_round_robin_samples(samples: &[u8]) {
     let mut slices: Vec<(u8, usize)> = Vec::new();
-    for &id in &samples {
+    for &id in samples {
         match slices.last_mut() {
             Some((last, count)) if *last == id => *count += 1,
             _ => slices.push((id, 1)),
@@ -469,21 +562,7 @@ pub fn run() {
     }
 
     let shared = Arc::new(DemoShared::new());
-
-    let low = spawn_worker(&shared, "low", 0, LOW_PRIORITY);
-    let mid = spawn_worker(&shared, "mid", 1, MID_PRIORITY);
-    let high = spawn_worker(&shared, "high", 2, HIGH_PRIORITY);
-    let monitor_shared = Arc::clone(&shared);
-    let monitor_task = thread::Builder::new()
-        .name(String::from("monitor"))
-        .stack_size(TASK_STACK_SIZE)
-        .policy(SchedPolicy::Fair { nice: 0 })
-        .spawn(move || monitor(monitor_shared))
-        .expect("spawn monitor");
-
-    for handle in [high, mid, low, monitor_task] {
-        handle.join().expect("join demo task");
-    }
+    run_fifo_workers(&shared);
 
     let stats = &shared.stats;
     let wait_order = stats.wait_order.lock().clone();

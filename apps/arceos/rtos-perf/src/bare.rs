@@ -1,4 +1,4 @@
-//! Single-core ArceOS measurements. UART output stays outside timed intervals.
+//! Same-CPU ArceOS measurements. UART output stays outside timed intervals.
 
 use core::{arch::asm, hint::black_box};
 
@@ -8,7 +8,16 @@ mod fixed_sched_probe;
 mod wake_latency;
 
 use ax_std::{
-    os::arceos::api::time::ax_monotonic_time,
+    os::arceos::{
+        api::time::ax_monotonic_time,
+        modules::ax_runtime::{
+            self,
+            task::{
+                sched::{CpuId, CpuSet, RtPriority, SchedulePolicy},
+                thread::{ThreadHandle, current::set_current_thread_affinity},
+            },
+        },
+    },
     println,
     sync::{
         Arc, Mutex, Queue,
@@ -47,7 +56,7 @@ static CHANGED: [u8; FRAME_PIXELS] = {
 // P4 reports core cycles; QEMU TCG exposes an emulated mcycle, not real CPU cycles.
 fn cycle() -> u32 {
     let value;
-    // SAFETY: This app is built only for the single-core RV32 machine-mode platforms.
+    // SAFETY: This probe runs on RV32 machine-mode platforms.
     unsafe { asm!("csrr {value}, mcycle", value = out(reg) value, options(nostack)) };
     value
 }
@@ -56,10 +65,19 @@ fn now_ns() -> u64 {
     ax_monotonic_time().as_nanos() as u64
 }
 
-fn fifo(priority: u8) -> thread::Builder {
-    thread::Builder::new()
+fn cpu0_affinity() -> CpuSet {
+    let mut affinity = CpuSet::empty(ax_runtime::CPU_CAPACITY);
+    assert!(affinity.insert(CpuId::new(0)));
+    affinity
+}
+
+fn spawn_fifo(priority: u8, entry: impl FnOnce() + Send + 'static) -> ThreadHandle {
+    ax_runtime::thread::builder(Default::default())
         .stack_size(STACK_SIZE)
-        .policy(SchedPolicy::Fifo { priority })
+        .affinity(cpu0_affinity())
+        .policy(SchedulePolicy::fifo(RtPriority::new(priority).unwrap()))
+        .spawn(entry)
+        .expect("spawn pinned benchmark peer")
 }
 
 fn report_sorted(name: &str, unit: &str, samples: &mut [u32]) {
@@ -125,19 +143,17 @@ fn measure_fifo_yield_handoff() {
         long: Vec::new(),
     }));
     let peer_samples = samples.clone();
-    let peer = fifo(10)
-        .spawn(move || {
-            for pair in 0..HANDOFF_PAIRS + WARMUP_PAIRS {
-                let elapsed = cycle().wrapping_sub(peer_state.0.load(Relaxed));
-                if pair >= WARMUP_PAIRS {
-                    peer_samples.lock().push(elapsed);
-                }
-                peer_state.1.store(pair + 1, Relaxed);
-                peer_state.0.store(cycle(), Relaxed);
-                thread::yield_now();
+    let peer = spawn_fifo(10, move || {
+        for pair in 0..HANDOFF_PAIRS + WARMUP_PAIRS {
+            let elapsed = cycle().wrapping_sub(peer_state.0.load(Relaxed));
+            if pair >= WARMUP_PAIRS {
+                peer_samples.lock().push(elapsed);
             }
-        })
-        .unwrap();
+            peer_state.1.store(pair + 1, Relaxed);
+            peer_state.0.store(cycle(), Relaxed);
+            thread::yield_now();
+        }
+    });
     for pair in 0..HANDOFF_PAIRS + WARMUP_PAIRS {
         state.0.store(cycle(), Relaxed);
         thread::yield_now();
@@ -168,15 +184,13 @@ fn queue() {
     // The timestamp is the 8-byte SPSC payload; sequence is implicit on this FIFO.
     let queue = Arc::new(Queue::<u64, 8>::new());
     let outgoing = queue.clone();
-    let producer = fifo(11)
-        .spawn(move || {
-            let first = now_ns();
-            outgoing.send(first, None).unwrap();
-            for _ in 1..QUEUE_MESSAGES {
-                outgoing.send(now_ns(), None).unwrap();
-            }
-        })
-        .unwrap();
+    let producer = spawn_fifo(11, move || {
+        let first = now_ns();
+        outgoing.send(first, None).unwrap();
+        for _ in 1..QUEUE_MESSAGES {
+            outgoing.send(now_ns(), None).unwrap();
+        }
+    });
     let mut sum = 0;
     let mut first = 0;
     let mut last = 0;
@@ -245,6 +259,7 @@ fn frame_diff() {
 
 /// Run the configured standalone benchmark.
 pub fn run() {
+    set_current_thread_affinity(cpu0_affinity()).expect("pin benchmarks to CPU0");
     // SAFETY: This standalone M-mode benchmark requires an advancing mcycle counter.
     unsafe { asm!("csrci mcountinhibit, 1", options(nostack)) };
     #[cfg(feature = "fixed-sched-probe")]

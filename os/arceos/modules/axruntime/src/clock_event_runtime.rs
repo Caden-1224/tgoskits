@@ -25,7 +25,10 @@ pub fn periodic_scheduler_tick_count() -> Option<u64> {
 #[cfg(feature = "idle-clockevent-probe")]
 mod idle_probe;
 #[cfg(feature = "idle-clockevent-probe")]
-pub use idle_probe::{IdleClockEventSample, idle_clockevent_sample};
+pub use idle_probe::{
+    IdleClockEventSample, idle_clockevent_sample, local_clockevent_count,
+    local_periodic_scheduler_tick_count,
+};
 #[cfg(feature = "idle-clockevent-probe")]
 pub(crate) use idle_probe::{begin_idle_wait, finish_idle_wait};
 
@@ -521,6 +524,8 @@ pub(crate) fn timer_irq_handler(ctx: ax_hal::irq::IrqContext) -> ax_hal::irq::Ir
         firing.scheduler_deadline_elapsed(),
     );
     let outcome = crate::thread::on_clock_event(now, scheduler_event);
+    #[cfg(feature = "idle-clockevent-probe")]
+    idle_probe::record_clockevent(periodic_tick_ns.is_some());
     if let Some(tick_ns) = periodic_tick_ns {
         if COUNT_PERIODIC_TICKS {
             PERIODIC_TICKS.fetch_add(1, Ordering::Relaxed);

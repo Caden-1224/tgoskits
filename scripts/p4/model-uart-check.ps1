@@ -1,5 +1,9 @@
 ﻿# ESP32-P4 Windows 串口验收。关闭其他 COM 端口占用者后执行。
-param([string]$Port = 'COM5', [ValidateRange(1, 300)][int]$BootTimeoutSeconds = 10)
+param(
+    [string]$Port = 'COM5',
+    [ValidateRange(1, 300)][int]$BootTimeoutSeconds = 10,
+    [ValidateRange(1, 8000)][int]$MaxBoundaryRequests = 400
+)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -83,7 +87,7 @@ try {
     do {
         Exchange ([Text.Encoding]::UTF8.GetBytes($exact)) $wakeExpected
         $requests++
-    } while (-not $script:requestWindow -and $requests -lt 400)
+    } while (-not $script:requestWindow -and $requests -lt $MaxBoundaryRequests)
 
     if (-not $script:requestWindow) { $null = Wait-Line '^UART_SCHED mode=requests ' }
     foreach ($window in @($idle, $script:requestWindow)) {

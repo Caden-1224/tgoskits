@@ -6,10 +6,10 @@ use ax_std::os::arceos::api::modules::ax_hal::console;
 
 use super::{
     AtomicBool, AtomicUsize, Duration, MAX_CLASS_CODE, MAX_WAKE_LATENCY_US, MODEL_PRIORITY, Model,
-    Ordering, SCHED_SNAPSHOT, SchedPolicy, String, TICK_PERIOD_MS, TICKER_PRIORITY,
-    TICKER_STACK_SIZE, WAKE_SAMPLES, WAKE_WARMUP, WorkBuffer, ax_monotonic_time, infer,
+    Ordering, SCHED_SNAPSHOT, SchedPolicy, TICK_PERIOD_MS, TICKER_PRIORITY, TICKER_STACK_SIZE,
+    WAKE_SAMPLES, WAKE_WARMUP, WorkBuffer, ax_monotonic_time, infer,
     line::{Command, LINE_LIMIT, Line},
-    println, thread,
+    println, spawn_model_task, thread,
 };
 
 // At 115200 8N1 the 128-byte RX FIFO takes about 11 ms to fill.
@@ -102,14 +102,7 @@ pub(super) fn serve(model: &Model, buffer: &mut WorkBuffer) -> ! {
     // The terminal must wait for READY; do not treat boot-time bytes as a request.
     let _ = console::read_bytes(&mut rx);
     println!("P4_UART_READY line_limit={LINE_LIMIT} eol=LF_or_CRLF");
-    let _ticker = thread::Builder::new()
-        .name(String::from("uart-ticker"))
-        .stack_size(TICKER_STACK_SIZE)
-        .policy(SchedPolicy::Fifo {
-            priority: TICKER_PRIORITY,
-        })
-        .spawn(ticker)
-        .expect("spawn UART ticker");
+    let _ticker = spawn_model_task("uart-ticker", TICKER_STACK_SIZE, TICKER_PRIORITY, ticker);
 
     let mut idle_reported = false;
     let mut request_reported = false;

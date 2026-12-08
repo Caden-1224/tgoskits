@@ -317,7 +317,7 @@ impl TaskSystem {
     }
 
     fn drain_deferred_coroutine_reclaims_inner(&self, limit: usize) -> Result<usize, TaskError> {
-        const MAX_DRAIN_BATCH: usize = 64;
+        const MAX_DRAIN_BATCH: usize = crate::runtime::config::DEFAULT_BATCH_LIMIT;
 
         let mut messages = [InboxMessage::EMPTY; MAX_DRAIN_BATCH];
         let batch = self

@@ -34,7 +34,8 @@ impl WakeSample {
 #[inline(never)]
 pub(super) fn run() {
     let wakee = thread::current().id().as_u64().get();
-    assert_eq!(thread::available_parallelism().unwrap().get(), 1);
+    // `run` pins this task to CPU0 before starting the benchmark. The trace
+    // and lock probes only record events on the hart that armed the sample.
     let mut control = vec![0; WAKE_SAMPLES];
     let mut traced = vec![WakeSample::default(); WAKE_SAMPLES];
     let mut profiled =
@@ -47,9 +48,9 @@ pub(super) fn run() {
         *control = now_ns() - deadline.as_nanos() as u64;
 
         *traced = traced_sleep(wakee);
-        wake_lock::arm();
+        let lock_sample = wake_lock::arm();
         *profiled = traced_sleep(wakee);
-        *locks = wake_lock::finish();
+        *locks = lock_sample.finish();
     }
 
     for (i, sample) in traced.iter().copied().enumerate() {
@@ -110,11 +111,11 @@ pub(super) fn run() {
 }
 
 fn traced_sleep(wakee: u64) -> WakeSample {
-    wake_latency::arm(wakee);
+    let trace = wake_latency::arm(wakee);
     let deadline = ax_monotonic_time() + SLEEP_LEAD;
     thread::sleep_until(deadline);
     let resume = now_ns();
-    let [irq, ready, scheduler, switch_tail] = wake_latency::finish();
+    let [irq, ready, scheduler, switch_tail] = trace.finish();
     WakeSample {
         deadline: deadline.as_nanos() as u64,
         irq,

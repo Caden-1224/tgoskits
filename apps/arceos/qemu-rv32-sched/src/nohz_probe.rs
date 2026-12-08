@@ -1,12 +1,24 @@
-//! End-to-end idle tick suppression and absolute wake probe for single-core RV32.
+//! End-to-end idle tick suppression and absolute wake probe on one RV32 run queue.
 
-use ax_runtime::task::thread::{WakeResult, current::current_thread_handle};
-use ax_std::{
-    os::arceos::{
-        api::time::ax_monotonic_time,
-        diagnostics::{idle_clockevent_sample, periodic_scheduler_tick_count},
+use ax_runtime::{
+    diagnostics::{idle_clockevent_sample, local_periodic_scheduler_tick_count as periodic_ticks},
+    task::{
+        sched::{RtPriority, SchedulePolicy},
+        thread::{
+            WakeResult,
+            current::{current_thread_handle, set_current_thread_affinity},
+        },
     },
-    println, thread,
+};
+use ax_std::{
+    os::arceos::api::time::ax_monotonic_time,
+    println,
+    string::String,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
     time::Duration,
     vec::Vec,
 };
@@ -18,12 +30,8 @@ const SLEEP_NS: u64 = if P4 { 32_500_000 } else { 85_000_000 };
 const P99_LIMIT_NS: u64 = if P4 { 25_000_000 } else { 5_000_000 };
 const SAMPLE_LIMIT_NS: u64 = if P4 { 30_000_000 } else { 10_000_000 };
 
-fn periodic_ticks() -> u64 {
-    periodic_scheduler_tick_count().expect("NOHZ probe requires periodic tick counting")
-}
-
 pub(super) fn run() {
-    assert_eq!(ax_runtime::CPU_CAPACITY, 1, "NOHZ probe requires one CPU");
+    set_current_thread_affinity(super::cpu0_affinity()).expect("pin NOHZ probe to CPU0");
     println!(
         "RV32_NOHZ_START target={TARGET} samples={SAMPLE_COUNT} sleep_ns={SLEEP_NS} \
          p99_limit_ns={P99_LIMIT_NS} sample_limit_ns={SAMPLE_LIMIT_NS}"
@@ -113,15 +121,22 @@ pub(super) fn run() {
 
 fn check_sleep_retries_after_notification() {
     let wake = current_thread_handle().unwrap().wake_handle();
-    // Main has strictly higher FIFO priority on this single CPU. The helper
-    // cannot send its notification until main blocks, regardless of the tick.
-    let notifier = thread::Builder::new()
-        .policy(thread::SchedPolicy::Fifo {
-            priority: super::LOW_PRIORITY,
-        })
+    let notified_ns = Arc::new(AtomicU64::new(0));
+    let helper_ns = Arc::clone(&notified_ns);
+    // Main has strictly higher FIFO priority on the shared run queue, so
+    // the helper cannot notify until main blocks, regardless of the tick.
+    let notifier = ax_runtime::thread::builder(String::from("nohz-notify"))
+        .stack_size(super::TASK_STACK_SIZE)
+        .affinity(super::cpu0_affinity())
+        .policy(SchedulePolicy::fifo(
+            RtPriority::new(super::LOW_PRIORITY).unwrap(),
+        ))
         .spawn(move || {
-            let result = wake.wake();
-            (result, ax_monotonic_time())
+            assert_eq!(wake.wake(), WakeResult::Notified);
+            helper_ns.store(
+                ax_monotonic_time().as_nanos().try_into().unwrap(),
+                Ordering::Relaxed,
+            );
         })
         .unwrap();
     // Only the actual sleep needs deadline headroom, not helper creation.
@@ -129,10 +144,10 @@ fn check_sleep_retries_after_notification() {
     thread::sleep_until(deadline);
     let resumed = ax_monotonic_time();
     assert!(resumed >= deadline, "notification ended sleep early");
-    let (result, notified_by) = notifier.join().unwrap();
-    assert_eq!(result, WakeResult::Notified);
+    assert_eq!(notifier.join().unwrap(), 0);
+    let notified_by = u128::from(notified_ns.load(Ordering::Relaxed));
     assert!(
-        notified_by < deadline,
+        notified_by != 0 && notified_by < deadline.as_nanos(),
         "test setup: helper did not notify before the deadline"
     );
 }

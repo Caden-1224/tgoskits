@@ -2,9 +2,14 @@
 # Check all cumulative stages in order from one ROM boot (no board writes).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[[ $# == 1 ]] || { echo 'Usage: check-cumulative.sh SERIAL_LOG' >&2; exit 2; }
+case "$#:${1:-}" in
+    1:*) cpus=2 ;;
+    2:--smp) cpus=2; shift ;;
+    2:--single-core) cpus=1; shift ;;
+    *) echo 'Usage: check-cumulative.sh [--smp | --single-core] SERIAL_LOG' >&2; exit 2 ;;
+esac
 log=$(realpath "$1")
-awk '
+awk -v cpus="$cpus" '
 BEGIN {
     n = split("P4_CLIC_NESTED_START P4_CLIC_NESTED_OK P4_CUMULATIVE_START P4_SCHED_OK P4_RTOS_PRIMITIVES_OK FIXED_SCHED_OK RTOS_PERF_OK P4_WAKE_PROFILE_OK P4_MODEL_OK P4_UART_OK", stages)
     for (i = 1; i <= n; i++) stage[stages[i]] = i
@@ -41,8 +46,22 @@ function clic_histogram(line, min, max, sections, bounds, counts, n, i, sum, fir
     }
     if ($1 in stage) {
         if (stage[$1] != ++step) bad = 1
+        if ($1 == "P4_SCHED_OK" && cpus == 2 && smp_records != 7) bad = 1
         if ($1 == "FIXED_SCHED_OK" && $2 != "levels=32") bad = 1
         if ($1 == "RTOS_PERF_OK" && $2 != "env=p4") bad = 1
+    }
+    if (/^smp = /) {
+        if ($0 != "smp = " cpus || ++cpu_lines != 1) bad = 1
+    }
+    if ($1 ~ /^P4_SMP_/ && $1 !~ /^P4_SMP_PROBE_/) {
+        if (cpus != 2 || step != stage["P4_CUMULATIVE_START"]) bad = 1
+        direction = ($2 == "from=0" && $3 == "to=1") ? "01" : (($2 == "from=1" && $3 == "to=0") ? "10" : "")
+        if ($1 == "P4_SMP_START" && smp_records == 0 && $2 == "online=0,1") smp_records++
+        else if ($1 == "P4_SMP_IPI" && (smp_records == 1 || smp_records == 2) && direction != "" && !ipi[direction]++ && $4 == "rounds=32" && $5 == "last_ack=32" && $6 ~ /^irq_sp=0x[0-9a-f]+$/ && !stack[$6]++) smp_records++
+        else if ($1 == "P4_SMP_ATOMIC" && smp_records == 3 && $2 == "ops=20000" && $3 == "initial=4294962295" && $4 == "final=4294982295") smp_records++
+        else if ($1 == "P4_SMP_FIFO" && (smp_records == 4 || smp_records == 5) && direction != "" && !fifo[direction]++ && $4 ~ /^msip_acks=[1-9][0-9]*$/ && $5 == "order=low_busy,high,low_resume" && $6 == "timer_irq=masked") smp_records++
+        else if ($1 == "P4_SMP_OK" && smp_records == 6) smp_records++
+        else bad = 1
     }
     if ($1 == "P4_CLIC_NESTED_TRACE") {
         if (step != stage["P4_CLIC_NESTED_START"] || $3 != "sample=0" || !($2 == "mode=nested" && $4 == "low_exit_pending=0" && $5 == "before_unmask=1234" && $6 == "trace=1234" || $2 == "mode=masked" && $4 == "low_exit_pending=1" && $5 == "before_unmask=14" && $6 == "trace=1423")) bad = 1
@@ -71,8 +90,8 @@ function clic_histogram(line, min, max, sections, bounds, counts, n, i, sum, fir
 END {
     split("fifo_yield_handoff deadline_to_resume queue_spsc frame_diff_160x120", expected)
     for (i in expected) if (metrics["metric=" expected[i]] != 1) bad = 1
-    if (bad || boots != 1 || step != n || clic_records != 4 || nohz != 1 || trace != 256 || control != 256 || profile != 256 || uart["mode=idle"] != 1 || uart["mode=requests"] != 1) {
-        printf "Cumulative firmware incomplete: boots=%d stages=%d/%d clic_records=%d/4 nohz=%d samples=%d/%d/%d\n", boots, step, n, clic_records, nohz, trace, control, profile > "/dev/stderr"
+    if (bad || boots != 1 || cpu_lines != 1 || step != n || clic_records != 4 || nohz != 1 || trace != 256 || control != 256 || profile != 256 || uart["mode=idle"] != 1 || uart["mode=requests"] != 1) {
+        printf "Cumulative firmware incomplete: boots=%d stages=%d/%d cpus_expected=%d smp_records=%d clic_records=%d/4 nohz=%d samples=%d/%d/%d\n", boots, step, n, cpus, smp_records, clic_records, nohz, trace, control, profile > "/dev/stderr"
         exit 1
     }
 }' "$log"

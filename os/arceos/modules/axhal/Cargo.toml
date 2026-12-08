@@ -11,6 +11,8 @@ license.workspace = true
 smp = [
     "axplat-dyn/smp",
     "ax-plat/smp",
+    "axplat-esp32p4?/smp",
+    "axplat-qemu-riscv32/smp",
 ]
 fp-simd = [
     "ax-cpu/fp-simd",

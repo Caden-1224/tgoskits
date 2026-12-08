@@ -71,7 +71,7 @@ impl TaskSystem {
         &self,
         limit: usize,
     ) -> Result<(usize, usize), TaskError> {
-        const MAX_DISPATCH_BATCH: usize = 64;
+        const MAX_DISPATCH_BATCH: usize = crate::runtime::config::DEFAULT_BATCH_LIMIT;
 
         let mut messages = [InboxMessage::EMPTY; MAX_DISPATCH_BATCH];
         let batch = self

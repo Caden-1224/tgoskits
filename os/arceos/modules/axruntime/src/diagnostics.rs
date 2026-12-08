@@ -1,7 +1,10 @@
 //! Runtime observations for scheduler and execution-context diagnostics.
 
 #[cfg(feature = "idle-clockevent-probe")]
-pub use crate::clock_event_runtime::{IdleClockEventSample, idle_clockevent_sample};
+pub use crate::clock_event_runtime::{
+    IdleClockEventSample, idle_clockevent_sample, local_clockevent_count,
+    local_periodic_scheduler_tick_count,
+};
 #[cfg(feature = "scheduler-tick-pause")]
 pub use crate::clock_event_runtime::{SchedulerTickPauseError, with_scheduler_tick_paused};
 #[cfg(feature = "qperf-metrics")]

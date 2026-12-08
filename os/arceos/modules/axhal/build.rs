@@ -19,8 +19,27 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed={PLATFORM_CRATE_ENV}");
 
     let config = ax_config::load_build_env()?;
+    check_esp32p4_cpu_count(config.cpu_capacity)?;
     gen_selected_platform()?;
     gen_build_info(config.cpu_capacity)?;
+    Ok(())
+}
+
+fn check_esp32p4_cpu_count(cpu_capacity: usize) -> Result<()> {
+    let smp = env::var_os("CARGO_FEATURE_SMP").is_some();
+    let explicit_count = env::var_os("SMP").is_some();
+    let valid = match default_platform_crate() {
+        "axplat_esp32p4" if smp => explicit_count && cpu_capacity == 2,
+        "axplat_esp32p4" => !explicit_count || cpu_capacity == 1,
+        DEFAULT_RISCV32_PLATFORM_CRATE => !smp,
+        _ => true,
+    };
+    if !valid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "RV32 SMP requires the ESP32-P4 platform, an SMP feature, and --smp 2",
+        ));
+    }
     Ok(())
 }
 

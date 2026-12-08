@@ -329,6 +329,8 @@ P4 HP 核仅支持 CLIC 模式（`mtvec.MODE=3`），不可套用 QEMU RV32 的 
 
 `P4_PROBE=sched scripts/p4/hello.sh ...` 使用 ROM 的 flash XIP 和 L2MEM 数据/栈/堆运行单核 ArceOS。此配置使用 RV32IMAC 软浮点 ABI；不要在不保存 FP 上下文的 RV32 任务上使用 ILP32F。CLIC 运行时 trap 保存完整整数现场与 `mcause`，先用 MIE 关闭的 `mret` 恢复前一中断等级，再允许公共 IRQ 路径切换任务，最后用保存的 CSR 返回。裸机 tick 探针测量的是周期模式；ArceOS 使用同一 SYSTIMER 的单次绝对 deadline 接口。若启动在调度器、服务线程或串口初始化处分配失败，先检查线程容量、服务栈预算和是否给无 runtime UART 的配置分配了串口邮箱，不扩大 ROM 保留内存区。
 
+P4 ArceOS 累计镜像默认双核；用 `scripts/p4/build-cumulative.sh --single-core` 单独回归 CPU0。若未进入公共运行时，分别检查 RAM trampoline、`mhartid`、本核 `mscratch` 指向的 CPU-local 区、CLIC 向量与 XIP 取指；若已输出两个方向的 `P4_SMP_IPI`，不要将后续崩溃归入 CPU1 启动失败。CPU0 在首个任务栈切换前仍使用启动栈；初始化帧和 M-mode IRQ 帧会叠加，检查栈底与相邻的 CPU-local 数据是否被覆盖。`P4_SMP_ATOMIC` 仅为跨 32 位进位的共享加法探针，不能代替等待队列、分配器和任务回收的实板验证。见 [ESP32-P4 平台说明](../../../../platforms/axplat-esp32p4/README.md#hp-双核)。
+
 **P4 累计 CLIC 对照**：启用 `cumulative-nested-probe` 时，ROM 直启在 CPU0 的 per-CPU 和 ArceOS 定时器初始化之前借用 trap 入口、CLIC、矩阵和 SYSTIMER。只有低 ISR 的受控窗口允许嵌套交付高优中断。成功后保持 MIE 关闭，恢复 `mcountinhibit` 并重新安装运行时向量和 `mintthresh`；运行时正常重置路由与定时器。失败先写 `P4_CLIC_NESTED_FAILED` 再停驻，不依赖尚未初始化的 panic 路径；累计验收必须同时看到 `P4_CLIC_NESTED_OK` 和后续运行时标记。
 
 [独立性能探针](../../../../apps/arceos/rtos-perf/README.md)中，`P4_PROBE=irq-latency` 的备用 trap 入口在确认来源后锁存 SYSTIMER UNIT0 并清外设；前台打开 MIE 后不得锁存同一个 UNIT0。`irq-latency` 和 `tick` 的 `check` 默认拒绝二级 bootloader 日志，检查 IDF 路径时显式传 `--idf`。比较器 deadline 到 latch 的差值包含入口指令及 MMIO，不等于外部信号到 ISR 首条指令。原有 `P4_PROBE=tick` 入口仍采 `mcycle`，用来测相邻到达间隔。

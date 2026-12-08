@@ -24,9 +24,8 @@ extern "C" fn rust_entry() -> ! {
     unsafe { __axplat_main(0, 0) }
 }
 
-/// Publishes the single runtime CPU area before ax-runtime initializes the
-/// scheduler. ax-runtime's per-CPU bootstrap requires the platform layout to be
-/// installed by the time `ax_hal::percpu::init_primary` runs.
+/// Publishes the runtime CPU areas and binds the boot CPU before the scheduler
+/// starts. The secondary binds its own area before entering ax-runtime.
 fn init_percpu_layout() {
     use core::{num::NonZeroU32, ptr::NonNull};
 
@@ -42,17 +41,22 @@ fn init_percpu_layout() {
     let region = ax_percpu::PerCpuRegion::new(
         NonNull::new(start as *mut u8).expect("per-CPU runtime area must not be null"),
         stride,
-        NonZeroU32::new(1).expect("the ESP32-P4 port has one boot CPU"),
+        NonZeroU32::new(crate::runtime::CPU_COUNT as u32).unwrap(),
     );
     // SAFETY: the linker script reserves this exclusively owned, writable and
     // template-aligned area for the image lifetime; no CPU has bound it yet.
-    let layout = unsafe { ax_percpu::initialize_layout(region) }
+    unsafe { ax_percpu::initialize_layout(region) }
         .expect("per-CPU layout initialization must succeed");
-    let area = layout
-        .area(ax_percpu::CpuIndex::try_from(0).expect("CPU zero must be representable"))
-        .expect("CPU zero area must exist");
-    // SAFETY: boot runs on the only hart with local IRQs masked and no scheduler
-    // capable of migrating this execution; the layout owns the area lifetime.
+    // SAFETY: CPU0 is still booting with local IRQs masked.
+    unsafe { bind_boot_cpu(0) };
+}
+
+/// # Safety
+/// The caller must be the named boot hart with IRQs masked and no scheduler.
+pub(super) unsafe fn bind_boot_cpu(cpu_id: usize) {
+    let index = ax_percpu::CpuIndex::try_from(cpu_id).expect("boot CPU index must fit");
+    let area = ax_percpu::area(index).expect("boot CPU must have a reserved area");
+    // SAFETY: verified by the caller; the layout owns the area for the image lifetime.
     unsafe { cpu_local::install_cpu_area(area.cpu_area().expect("CPU area prefix must be valid")) }
         .expect("CPU-local area installation must succeed");
 }
@@ -69,18 +73,25 @@ mod boot_info {
         pub len: u64,
     }
 
-    /// Returns the boot stack reserved by the platform linker script.
-    ///
-    /// The ESP32-P4 platform is single-core, so only CPU 0 has a boot stack.
+    /// Returns the requested CPU's boot stack reserved by the linker script.
     pub fn boot_stack_bounds(cpu_idx: usize) -> (VirtAddr, usize) {
-        assert_eq!(cpu_idx, 0, "ESP32-P4 port has exactly one boot CPU");
         unsafe extern "C" {
-            fn boot_stack();
-            fn boot_stack_top();
+            fn __cpu0_stack();
+            fn __cpu0_stack_top();
+            #[cfg(feature = "smp")]
+            fn __cpu1_stack();
+            #[cfg(feature = "smp")]
+            fn __cpu1_stack_top();
         }
-        let start = boot_stack as *const () as usize;
-        let end = boot_stack_top as *const () as usize;
-        (VirtAddr::from(start), end.saturating_sub(start))
+        let (start, end): (unsafe extern "C" fn(), unsafe extern "C" fn()) = match cpu_idx {
+            0 => (__cpu0_stack, __cpu0_stack_top),
+            #[cfg(feature = "smp")]
+            1 => (__cpu1_stack, __cpu1_stack_top),
+            _ => panic!("invalid ESP32-P4 boot CPU {cpu_idx}"),
+        };
+        let start = start as *const () as usize;
+        let end = end as *const () as usize;
+        (VirtAddr::from(start), end - start)
     }
 
     /// This platform has no firmware-provided boot arguments.

@@ -1,36 +1,47 @@
-//! 64-bit atomic fallbacks for single-core RV32 M-mode.
+//! 64-bit atomic fallbacks for coherent RV32 M-mode.
 //!
 //! RV32IMAC has no native 64-bit atomics. The workspace target description
 //! advertises max-atomic-width=64 so that shared kernel code can keep using
 //! AtomicU64; LLVM lowers the wide operations to the libcalls implemented
 //! here. See project/adr/0003-riscv32-atomic64.md.
 //!
-//! The project scope is single-core M-mode with interrupts as the only
-//! concurrent execution. Saving mstatus.MIE around each operation makes the
-//! 32-bit load/store pair indivisible with respect to local interrupts. This
-//! is not an SMP atomic implementation.
+//! Local MIE exclusion prevents an interrupt from observing a partial operation.
+//! On SMP a global native 32-bit lock additionally serializes wide operations
+//! across harts. All the libcall orderings are strengthened in that build.
 
 use core::{
     ops::{BitAnd, BitOr, BitXor},
     sync::atomic::{Ordering, fence},
 };
 
+// Never use an emulated atomic to implement its own lock.
+#[cfg(feature = "smp")]
+static WIDE_LOCK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 #[inline]
 fn irq_save() -> usize {
     let state: usize;
-    // SAFETY: csrrci reads mstatus and clears its MIE bit atomically.
+    // SAFETY: CSRR/clear saves MIE before taking the lock or touching memory.
     unsafe {
-        core::arch::asm!("csrrci {}, mstatus, 8", out(reg) state, options(nomem, nostack));
+        core::arch::asm!("csrrci {}, mstatus, 8", out(reg) state, options(nostack));
+    }
+    #[cfg(feature = "smp")]
+    while WIDE_LOCK.swap(1, Ordering::SeqCst) != 0 {
+        while WIDE_LOCK.load(Ordering::Relaxed) != 0 {
+            core::hint::spin_loop();
+        }
     }
     state & 0x8
 }
 
 #[inline]
 fn irq_restore(state: usize) {
+    #[cfg(feature = "smp")]
+    WIDE_LOCK.store(0, Ordering::SeqCst);
     if state != 0 {
         // SAFETY: restores exactly the MIE bit that irq_save observed.
         unsafe {
-            core::arch::asm!("csrsi mstatus, 8", options(nomem, nostack));
+            core::arch::asm!("csrsi mstatus, 8", options(nostack));
         }
     }
 }
@@ -39,8 +50,8 @@ fn irq_restore(state: usize) {
 ///
 /// # Safety
 /// ptr must point to a valid, initialized u64, be aligned to at least four
-/// bytes, and remain live for the call. The caller must have disabled local
-/// interrupts so the two-word read is indivisible.
+/// bytes, and remain live for the call. The caller must hold the wide lock on
+/// SMP and have disabled local interrupts.
 #[inline]
 unsafe fn load_u64(ptr: *const u64) -> u64 {
     // SAFETY: forwarded from the caller contract.
@@ -54,8 +65,8 @@ unsafe fn load_u64(ptr: *const u64) -> u64 {
 ///
 /// # Safety
 /// ptr must point to a valid, writable u64, be aligned to at least four
-/// bytes, and remain live for the call. The caller must have disabled local
-/// interrupts so the two-word write is indivisible.
+/// bytes, and remain live for the call. The caller must hold the wide lock on
+/// SMP and have disabled local interrupts.
 #[inline]
 unsafe fn store_u64(ptr: *mut u64, value: u64) {
     // SAFETY: forwarded from the caller contract.
@@ -120,7 +131,6 @@ pub unsafe extern "C" fn __atomic_compare_exchange_8(
     ptr: *mut u64,
     expected: *mut u64,
     desired: u64,
-    _weak: bool,
     _success_order: i32,
     _failure_order: i32,
 ) -> bool {

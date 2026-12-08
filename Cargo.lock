@@ -5945,6 +5945,8 @@ name = "p4-model-demo"
 version = "0.1.0"
 dependencies = [
  "ax-alloc",
+ "ax-ipi",
+ "ax-runtime",
  "ax-std",
  "axplat-esp32p4",
  "qemu-rv32-sched",

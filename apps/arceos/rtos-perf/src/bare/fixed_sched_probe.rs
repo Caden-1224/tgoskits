@@ -1,12 +1,14 @@
 //! Exercise the RT priority bounds and measure the live heap on RV32 QEMU.
 
+use ax_runtime::diagnostics::local_clockevent_count;
 use ax_std::{
     StdError,
     os::arceos::{
         api::{ApiError, time::ax_monotonic_time},
-        diagnostics::{idle_clockevent_sample, timer_irq_count, with_scheduler_tick_paused},
+        diagnostics::{idle_clockevent_sample, with_scheduler_tick_paused},
         modules::{
             ax_alloc::global_allocator,
+            ax_hal::{irq, time},
             ax_task::{
                 runtime::{TaskSystem, config::TaskSystemConfig},
                 sched::RtPriority,
@@ -23,7 +25,7 @@ use ax_std::{
     time::Duration,
 };
 
-use super::{STACK_SIZE, fifo};
+use super::{STACK_SIZE, spawn_fifo};
 
 const PEERS: usize = 3;
 
@@ -34,14 +36,15 @@ pub(super) fn run() -> u8 {
     let max = configured_levels.unwrap_or("99").parse::<u8>().unwrap();
     let initial_policy = SchedPolicy::Fifo { priority: 1 };
     thread::set_current_policy(initial_policy).unwrap();
-    let peers_heap = fifo_heap_bytes();
+    let peers_heap = fifo_heap_delta();
     #[cfg(feature = "p4-cumulative")]
     // Leave room for the negative spawn cases, which prepare resources before validation.
     thread::sleep(Duration::from_millis(200));
     if configured_levels.is_some() {
+        let unsupported_cpus = if ax_runtime::CPU_CAPACITY == 1 { 2 } else { 0 };
         assert!(matches!(
-            TaskSystem::new(TaskSystemConfig::new(2)),
-            Err(TaskError::InvalidCpuCount(2))
+            TaskSystem::new(TaskSystemConfig::new(unsupported_cpus)),
+            Err(TaskError::InvalidCpuCount(count)) if count == unsupported_cpus
         ));
     }
     check_priority_bounds(initial_policy, max);
@@ -57,9 +60,14 @@ pub(super) fn run() -> u8 {
         idle_clockevent_sample().unwrap().sequence > previous_idle,
         "empty ready queues must enter idle"
     );
+    let heap_metric = if ax_runtime::CPU_CAPACITY == 1 {
+        "peers_heap_bytes"
+    } else {
+        "global_heap_delta_bytes"
+    };
     println!(
         "FIXED_SCHED_OK levels={max} startup_heap_bytes={heap_at_start} peers={PEERS} \
-         peers_heap_bytes={peers_heap} stack_bytes={STACK_SIZE}"
+         {heap_metric}={peers_heap} stack_bytes={STACK_SIZE}"
     );
     max
 }
@@ -97,50 +105,77 @@ fn check_priority_bounds(initial_policy: SchedPolicy, max: u8) {
         let invalid = StdError::Api(error);
         assert_eq!(thread::set_current_policy(policy), Err(invalid));
         assert_eq!(thread::get_current_policy().unwrap(), initial_policy);
-        assert_eq!(fifo(1).policy(policy).spawn(|| {}).err(), Some(invalid));
+        assert_eq!(
+            thread::Builder::new()
+                .stack_size(STACK_SIZE)
+                .policy(policy)
+                .spawn(|| {})
+                .err(),
+            Some(invalid)
+        );
     }
 }
 
 fn check_preemption(max: u8) {
     let ran = Arc::new(AtomicUsize::new(0));
     let child_ran = ran.clone();
-    let high = with_scheduler_tick_paused(|| {
-        let before = timer_irq_count();
-        let high = fifo(max)
-            .spawn(move || child_ran.store(1, Relaxed))
-            .unwrap();
+    let check = || {
+        let before = local_clockevent_count();
+        let high = spawn_fifo(max, move || child_ran.store(1, Relaxed));
         assert_eq!(
             ran.load(Relaxed),
             1,
             "highest priority must run before spawn returns"
         );
         assert_eq!(
-            timer_irq_count() - before,
+            local_clockevent_count() - before,
             0,
-            "preemption must not depend on a timer IRQ"
+            "preemption must not depend on a serviced clockevent"
         );
         high
-    })
-    .unwrap();
-    high.join().unwrap();
+    };
+    let high = if cfg!(feature = "p4-cumulative") && ax_runtime::CPU_CAPACITY > 1 {
+        // Both contenders are pinned to CPU0. Mask only its timer line, not
+        // all interrupts; CPU1 keeps its clockevent throughout the probe.
+        struct RestoreTimer;
+        impl Drop for RestoreTimer {
+            fn drop(&mut self) {
+                irq::set_enable(time::irq_num(), true).expect("restore local timer IRQ");
+            }
+        }
+        irq::set_enable(time::irq_num(), false).expect("mask local timer IRQ");
+        let _restore = RestoreTimer;
+        check()
+    } else {
+        with_scheduler_tick_paused(check).unwrap()
+    };
+    assert_eq!(high.join().unwrap(), 0);
 }
 
-fn fifo_heap_bytes() -> usize {
-    // Measure three live tasks before they can run, excluding the shared rank counter.
+fn fifo_heap_delta() -> i64 {
+    // The rank counter is allocated before the baseline. On SMP the global
+    // delta can also include remote scheduler activity; it is not per-task usage.
     let rank = Arc::new(AtomicUsize::new(0));
     let before = global_allocator().used_bytes();
-    let peers: [_; PEERS] = core::array::from_fn(|_| {
+    let peers: [_; PEERS] = core::array::from_fn(|expected| {
         let rank = rank.clone();
-        fifo(1).spawn(move || rank.fetch_add(1, Relaxed)).unwrap()
+        spawn_fifo(1, move || {
+            assert_eq!(
+                rank.fetch_add(1, Relaxed),
+                expected,
+                "same-priority ready order"
+            );
+        })
     });
-    let peers_heap = global_allocator().used_bytes() - before;
+    let peers_heap = global_allocator().used_bytes() as i64 - before as i64;
     assert_eq!(
         rank.load(Relaxed),
         0,
         "equal priorities must not preempt the creator"
     );
-    for (expected, peer) in peers.into_iter().enumerate() {
-        assert_eq!(peer.join().unwrap(), expected, "same-priority ready order");
+    for peer in peers {
+        assert_eq!(peer.join().unwrap(), 0);
     }
+    assert_eq!(rank.load(Relaxed), PEERS);
     peers_heap
 }

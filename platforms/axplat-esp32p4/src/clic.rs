@@ -347,12 +347,7 @@ unsafe fn init_timer_irq(entry: unsafe extern "C" fn()) -> bool {
 
 // CPU0 boot only: no IRQ delivery until the caller publishes its trap route.
 pub(crate) fn setup_timer_route() {
-    write_reg(CLIC, 3); // v3 MNLBITS=3; leave the other mode fields at zero.
-    // TRM §2.9.2.6: aligned word accesses atomically cover IP/IE/ATTR/CTL.
-    // IE=0 disables delivery; IP=0 clears edge pending (level pending follows the source).
-    for irq in [3, 7].into_iter().chain(16..48) {
-        configure_line(irq, UNMASKED_THRESHOLD, false);
-    }
+    reset_local_lines();
 
     // ESP-IDF hw_ver3 hp_sys_clkrst_reg.h: change only INTRMTX/SYSTIMER clock gates
     // and SYSTIMER clock select; preserve unrelated clocks and reserved fields.
@@ -367,14 +362,24 @@ pub(crate) fn setup_timer_route() {
     write_reg(INT_ENA, 0);
     write_reg(INT_CLR, TARGET0);
     write_reg(TIMER_ROUTE, TIMER_IRQ as u32);
+    #[cfg(feature = "smp")]
+    write_reg(0x500d_68d8, TIMER_IRQ as u32); // CORE1_SYSTIMER_TARGET1_INT_MAP_REG
+}
+
+pub(crate) fn reset_local_lines() {
+    write_reg(CLIC, 3); // v3 MNLBITS=3; leave the other mode fields at zero.
+    // Aligned word updates cover IP/IE/ATTR/CTL. Level pending follows the source.
+    for irq in [3, 7].into_iter().chain(16..48) {
+        configure_line(irq, UNMASKED_THRESHOLD, false);
+    }
 }
 
 #[cfg(feature = "arceos")]
-pub(crate) fn set_timer_line(enabled: bool) {
-    configure_line(TIMER_IRQ, LEVEL, enabled);
+pub(crate) fn set_local_line(irq: usize, enabled: bool) {
+    configure_line(irq, LEVEL, enabled);
 }
 
-#[cfg(feature = "arceos")]
+#[cfg(all(feature = "arceos", not(feature = "smp")))]
 pub(crate) fn program_oneshot(deadline: u64) {
     write_reg(TIMER_CONF, RUN_UNIT0);
     write_reg(INT_CLR, TARGET0);
@@ -385,11 +390,34 @@ pub(crate) fn program_oneshot(deadline: u64) {
     write_reg(INT_ENA, TARGET0);
 }
 
-#[cfg(feature = "arceos")]
+#[cfg(all(feature = "arceos", not(feature = "smp")))]
 pub(crate) fn cancel_oneshot() {
     write_reg(TIMER_CONF, RUN_UNIT0);
     write_reg(INT_ENA, 0);
     write_reg(INT_CLR, TARGET0);
+}
+
+/// Shared SYSTIMER registers and the UNIT0 snapshot are serialized by the caller.
+/// Each hart uses one comparator and both comparators read the same UNIT0 timebase.
+#[cfg(feature = "smp")]
+pub(crate) fn update_oneshot(cpu: usize, deadline: Option<u64>) {
+    debug_assert!(cpu < 2);
+    let bit = 1 << cpu;
+    let work = TARGET0_WORK >> cpu;
+    let config = read_reg(TIMER_CONF) & !work;
+    let enable = read_reg(INT_ENA) & !bit;
+    write_reg(TIMER_CONF, config);
+    write_reg(INT_ENA, enable);
+    write_reg(INT_CLR, bit);
+    if let Some(deadline) = deadline {
+        let deadline = deadline.max(counter() + 1);
+        write_reg(ALARM_CONF + 4 * cpu, 0); // UNIT0, one-shot.
+        write_reg(ALARM_HI + 8 * cpu, (deadline >> 32) as u32 & 0xf_ffff);
+        write_reg(ALARM_LO + 8 * cpu, deadline as u32);
+        write_reg(ALARM_LOAD + 4 * cpu, 1);
+        write_reg(TIMER_CONF, config | work);
+        write_reg(INT_ENA, enable | bit);
+    }
 }
 
 /// Disable delivery and release the selected timer route.

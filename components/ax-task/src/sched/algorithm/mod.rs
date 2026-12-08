@@ -16,3 +16,4 @@ pub(crate) use entity::*;
 pub(crate) use fair::*;
 pub(crate) use queue::*;
 pub(crate) use rt::*;
+pub(crate) use rt_priority::COMPACT_RT_PRIORITIES;

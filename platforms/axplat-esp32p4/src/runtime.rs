@@ -1,4 +1,4 @@
-//! ESP32-P4 static ArceOS platform, HP CPU0 only.
+//! ESP32-P4 static ArceOS platform.
 
 use core::{
     arch::{asm, global_asm},
@@ -28,6 +28,12 @@ use ax_plat::{
 };
 
 use crate::clic::{self, TIMER_IRQ};
+#[cfg(feature = "smp")]
+use crate::smp;
+
+pub(crate) const CPU_COUNT: usize = if cfg!(feature = "smp") { 2 } else { 1 };
+#[cfg(feature = "smp")]
+static SYSTIMER: smp::IrqLock = smp::IrqLock::new();
 
 struct PlatformInfoImpl;
 
@@ -44,13 +50,29 @@ struct InitIfImpl;
 impl InitIf for InitIfImpl {
     fn init_early(cpu_id: usize, _arg: usize) {
         clic::setup_timer_route();
-        // SAFETY: platform entry bound this CPU area before ax-runtime calls
-        // init_early; the scheduler and local IRQs are still offline.
-        unsafe { ax_plat::time::init_scheduler_clock(cpu_id) }
-            .unwrap_or_else(|error| panic!("failed to initialize scheduler clock: {error}"));
+        #[cfg(feature = "smp")]
+        smp::init_local_msip();
+        init_scheduler_clock(cpu_id);
     }
 
     fn init_later(_cpu_id: usize, _arg: usize) {}
+
+    #[cfg(feature = "smp")]
+    fn init_early_secondary(cpu_id: usize) {
+        clic::reset_local_lines();
+        smp::init_local_msip();
+        init_scheduler_clock(cpu_id);
+    }
+
+    #[cfg(feature = "smp")]
+    fn init_later_secondary(_cpu_id: usize) {}
+}
+
+fn init_scheduler_clock(cpu_id: usize) {
+    // SAFETY: ax-runtime bound this CPU area before init_early; the scheduler
+    // and local IRQs are still offline.
+    unsafe { ax_plat::time::init_scheduler_clock(cpu_id) }
+        .unwrap_or_else(|error| panic!("failed to initialize scheduler clock: {error}"));
 }
 
 struct MemIfImpl;
@@ -135,7 +157,12 @@ impl ConsoleIf for ConsoleIfImpl {
     }
 
     fn read_bytes(bytes: &mut [u8]) -> usize {
-        // Keep the FIFO count and bounded drain indivisible on HP CPU0.
+        #[cfg(feature = "smp")]
+        {
+            let _guard = smp::UART_RX.lock();
+            crate::read_bytes(bytes)
+        }
+        #[cfg(not(feature = "smp"))]
         with_irqs_masked(|| crate::read_bytes(bytes))
     }
 
@@ -186,7 +213,12 @@ impl PowerIf for PowerIfImpl {
     }
 
     fn cpu_num() -> usize {
-        1
+        CPU_COUNT
+    }
+
+    #[cfg(feature = "smp")]
+    fn cpu_boot(cpu_id: usize) {
+        smp::boot_secondary(cpu_id);
     }
 }
 
@@ -195,11 +227,11 @@ struct CpuTopologyImpl;
 #[impl_plat_interface]
 impl CpuTopologyIf for CpuTopologyImpl {
     fn resolve_cpu_index(hardware_id: usize) -> Option<usize> {
-        (hardware_id == 0).then_some(0)
+        (hardware_id < CPU_COUNT).then_some(hardware_id)
     }
 
     fn cpu_capacity(cpu_index: usize) -> Option<u16> {
-        (cpu_index == 0).then_some(1024)
+        (cpu_index < CPU_COUNT).then_some(1024)
     }
 }
 
@@ -238,7 +270,13 @@ impl TimeIf for TimeIfImpl {
     fn set_oneshot_timer(deadline_ns: u64) {
         // A fractional SYSTIMER tick must not make the comparator fire before its deadline.
         let ticks = deadline_ns / 125 * 2 + (deadline_ns % 125 * 2).div_ceil(125);
+        #[cfg(not(feature = "smp"))]
         with_irqs_masked(|| clic::program_oneshot(ticks));
+        #[cfg(feature = "smp")]
+        {
+            let _guard = SYSTIMER.lock();
+            clic::update_oneshot(ax_plat::percpu::this_cpu_id(), Some(ticks));
+        }
     }
 
     fn oneshot_timer_requires_irq_quiesce() -> bool {
@@ -250,7 +288,13 @@ impl TimeIf for TimeIfImpl {
     }
 
     fn cancel_oneshot_timer() {
+        #[cfg(not(feature = "smp"))]
         with_irqs_masked(clic::cancel_oneshot);
+        #[cfg(feature = "smp")]
+        {
+            let _guard = SYSTIMER.lock();
+            clic::update_oneshot(ax_plat::percpu::this_cpu_id(), None);
+        }
     }
 }
 
@@ -264,11 +308,22 @@ impl IrqIf for IrqIfImpl {
         Ok(())
     }
 
+    #[cfg(feature = "smp")]
+    fn init_secondary_boot_irqs(_cpu_id: usize) -> Result<(), IrqError> {
+        // The local controller was reset before initializing the scheduler clock.
+        Ok(())
+    }
+
     fn set_enable(irq: IrqId, enabled: bool) -> Result<(), IrqError> {
-        if irq != <TimeIfImpl as ax_plat::time::TimeIf>::irq_num() {
+        #[cfg(feature = "smp")]
+        if irq == Self::ipi_irq() {
+            clic::set_local_line(smp::MSIP_IRQ, enabled);
+            return Ok(());
+        }
+        if irq != TimeIfImpl::irq_num() {
             return Err(IrqError::Unsupported);
         }
-        clic::set_timer_line(enabled);
+        clic::set_local_line(TIMER_IRQ, enabled);
         Ok(())
     }
 
@@ -281,19 +336,32 @@ impl IrqIf for IrqIfImpl {
     }
 
     fn handle(vector: TrapVector, origin: IrqOrigin) -> Option<IrqId> {
-        let irq = <TimeIfImpl as ax_plat::time::TimeIf>::irq_num();
-        if vector.0 != irq.hwirq.0 as usize {
-            return None;
+        let cpu = ax_plat::irq::CpuId(ax_plat::percpu::this_cpu_id());
+        #[cfg(feature = "smp")]
+        if vector.0 == smp::MSIP_IRQ {
+            let irq = Self::ipi_irq();
+            ax_plat::irq::dispatch_ipi_irq_on(irq, cpu, origin, smp::acknowledge_msip);
+            return Some(irq);
         }
-        ax_plat::irq::dispatch_irq_on(
-            irq,
-            ax_plat::irq::CpuId(ax_plat::percpu::this_cpu_id()),
-            origin,
-        );
-        Some(irq)
+        (vector.0 == TIMER_IRQ).then(|| {
+            let irq = TimeIfImpl::irq_num();
+            ax_plat::irq::dispatch_irq_on(irq, cpu, origin);
+            irq
+        })
     }
 
-    fn send_ipi(_irq_num: IrqId, _target: IpiTarget) -> Result<(), IrqError> {
+    fn send_ipi(irq_num: IrqId, target: IpiTarget) -> Result<(), IrqError> {
+        #[cfg(feature = "smp")]
+        if irq_num == Self::ipi_irq() {
+            let to_self = match target {
+                IpiTarget::Current => true,
+                IpiTarget::Cpu(cpu) if cpu.0 < CPU_COUNT => cpu.0 == ax_plat::percpu::this_cpu_id(),
+                _ => return Err(IrqError::Unsupported),
+            };
+            smp::send_msip(to_self);
+            return Ok(());
+        }
+        let _ = (irq_num, target);
         Err(IrqError::Unsupported)
     }
 
@@ -323,11 +391,17 @@ fn ram_ranges() -> &'static [RawRange] {
     })
 }
 
-fn current_ticks() -> u64 {
-    // SYSTIMER has a shared snapshot latch even on this single CPU.
+pub(crate) fn current_ticks() -> u64 {
+    #[cfg(feature = "smp")]
+    {
+        let _guard = SYSTIMER.lock();
+        clic::counter()
+    }
+    #[cfg(not(feature = "smp"))]
     with_irqs_masked(clic::counter)
 }
 
+#[cfg(not(feature = "smp"))]
 fn with_irqs_masked<T>(f: impl FnOnce() -> T) -> T {
     let status: usize;
     // SAFETY: Save and clear only this hart's MIE bit, with a compiler memory barrier.
@@ -364,20 +438,24 @@ unsafe extern "C" {
     fn __axplat_trap_vector();
 }
 
-/// Install the boot CPU's CLIC non-vectored machine trap entry.
+/// Install this hart's CLIC non-vectored machine trap entry.
 ///
 /// # Safety
-/// CPU0 must still own startup trap state, with MIE off and CPU1 parked. May reinstall
-/// the entry after an isolated boot experiment, before runtime IRQ initialization.
+/// The calling hart must own its boot trap state and have MIE off. CPU0 may
+/// reinstall the entry after an isolated boot experiment before runtime IRQ init.
 pub(super) unsafe fn init_trap() {
     let entry = __axplat_trap_vector as *const () as usize | 3;
-    // SAFETY: CPU0 boot owns mtvec and mintthresh; MIE is off and the vector is aligned.
+    // SAFETY: This hart owns mtvec and mintthresh; MIE is off and the vector is aligned.
     unsafe { asm!("csrw mtvec, {}", "csrwi 0x347, 31", in(reg) entry, options(nostack)) };
 }
 
 extern "C" fn trap_handler(frame: &TrapFrame) {
-    if frame.mcause >> 31 != 0 && frame.mcause & 0x3f == TIMER_IRQ {
-        ax_cpu::trap::dispatch_irq(TIMER_IRQ, frame.origin(), Some(frame.interrupted_context()));
+    let irq = frame.mcause & 0x3f;
+    let known = irq == TIMER_IRQ;
+    #[cfg(feature = "smp")]
+    let known = known || irq == smp::MSIP_IRQ;
+    if frame.mcause >> 31 != 0 && known {
+        ax_cpu::trap::dispatch_irq(irq, frame.origin(), Some(frame.interrupted_context()));
     } else {
         panic!(
             "P4 trap: cause={:#x} pc={:#x} mtval={:#x}",

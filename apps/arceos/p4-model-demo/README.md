@@ -7,8 +7,8 @@ int8 模型逐条比对固定 golden 向量，再在低优先级任务里连续�
 ## P4 累计验收镜像
 
 从干净工作树的仓库根运行 `scripts/p4/build-cumulative.sh`。它构建
-`target/p4/cumulative/p4-cumulative.bin`（ESP32-P4 v3.x、ROM 直启、CPU0、
-RV32IMAC/ILP32、32 档 RT 优先级），并输出 SHA-256。单独的模型和调度入口仍用原配置。
+`target/p4/cumulative-smp/p4-cumulative-smp.bin`（ESP32-P4 v3.x、ROM 直启、CPU0＋CPU1、
+RV32IMAC/ILP32、32 档 RT 优先级），并输出 SHA-256。`--smp` 等价于默认配置。
 
 确认板型、串口、备份和烧录授权后，按[平台说明](../../../platforms/axplat-esp32p4/README.md)
 用 `espflash write-bin` 把上述 `.bin` 写到 `0x0`。只刷一次；串口验收用同一镜像。
@@ -19,18 +19,24 @@ RV32IMAC/ILP32、32 档 RT 优先级），并输出 SHA-256。单独的模型和
 ```bash
 powershell.exe -NoProfile -ExecutionPolicy Bypass \
   -File "$(wslpath -w "$PWD/scripts/p4/model-uart-check.ps1")" \
-  -Port COM5 -BootTimeoutSeconds 120 > cumulative-serial.log
+  -Port COM5 -BootTimeoutSeconds 180 -MaxBoundaryRequests 2500 > cumulative-serial.log
 scripts/p4/check-cumulative.sh cumulative-serial.log
 ```
 
 第一条命令复位、采集启动日志并验证交互（必须退出成功并输出 `P4_UART_OK`）；
-第二条命令离线检查该日志，不能代替第一条。镜像先执行 [CLIC 两源嵌套与阈值对照](../../../platforms/axplat-esp32p4/CLIC-NESTED-PROBE.md)，再恢复 ArceOS 的陷阱入口，不为运行时驱动开启嵌套。其后依次验证 FIFO/定时器、NOHZ/RR/提前通知、
+第二条命令离线检查该日志，不能代替第一条。镜像先执行 [CLIC 两源嵌套与阈值对照](../../../platforms/axplat-esp32p4/CLIC-NESTED-PROBE.md)，再恢复 ArceOS 的陷阱入口，不为运行时驱动开启嵌套。其后依次验证双核在线、双向 IPI、跨核原子累加、屏蔽目标核定时器 IRQ 时的双向 FIFO 抢占，以及原有 FIFO/定时器、NOHZ/RR/提前通知、
 任务上下文 Queue/Semaphore/EventGroup/TaskNotification、紧凑优先级、常规性能和唤醒剖析，
 最后进入模型与 UART。累计版 UART 空闲轮询为 2 ms；10 ms 采样周期、15 ms 门槛、
 样本数和串口协议不变。用构建配置、镜像哈希和原始日志记录验收。
+
+仅回归 CPU0 时，用 `scripts/p4/build-cumulative.sh --single-core` 生成
+`target/p4/cumulative/p4-cumulative.bin`，用 `scripts/p4/check-cumulative.sh --single-core cumulative-serial.log`
+检查。请求窗口未收满时可提高 `-MaxBoundaryRequests`，不会改变板端采样数或门槛。
+单独的模型和调度入口仍用原配置。
+
 裸机 CLIC/固定 1 kHz ISR/定时器寄存器探针和 ESP-IDF 摄像头不能在此运行时原样运行，
 仍走独立配置。此镜像验证 ArceOS 的定时唤醒、节拍恢复和抢占，不用其 tick 计数代替裸机时序；
-累计时延样本也不替代 #41 的受控 A/B。此镜像不包含尚未验收的 P4 SMP、软件定时器和 FreeRTOS C ABI。
+累计时延样本也不替代 #41 的受控 A/B。软件定时器和 FreeRTOS C ABI 尚未纳入。
 
 ## 构建与运行
 

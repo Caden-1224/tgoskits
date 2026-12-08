@@ -304,7 +304,7 @@ impl TaskSystem {
     /// # Errors
     ///
     /// Returns [`TaskError::InvalidCpuCount`] for an empty or unrepresentable
-    /// topology, or a multi-CPU topology with compact RT priorities.
+    /// topology, or a multi-CPU topology without SMP support for compact RT priorities.
     /// Returns [`TaskError::InvalidConfiguration`] for inconsistent fixed
     /// capacities or bandwidth values.
     pub fn new(config: TaskSystemConfig) -> Result<Self, TaskError> {
@@ -374,7 +374,7 @@ impl TaskSystem {
 fn validate_config(config: TaskSystemConfig) -> Result<(), TaskError> {
     if config.cpu_count() == 0
         || config.cpu_count() > u32::MAX as usize
-        || (COMPACT_RT_PRIORITIES && config.cpu_count() != 1)
+        || (COMPACT_RT_PRIORITIES && !cfg!(feature = "smp") && config.cpu_count() != 1)
     {
         return Err(TaskError::InvalidCpuCount(config.cpu_count()));
     }

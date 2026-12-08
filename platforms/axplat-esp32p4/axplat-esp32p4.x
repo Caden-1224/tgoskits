@@ -44,6 +44,7 @@ SECTIONS {
     } > FLASH
     .data : ALIGN(16) {
         _sdata = .;
+        KEEP(*(.p4.secondary))
         *(.data .data.* .sdata .sdata.* .init.data .got .got.*)
         . = ALIGN(4);
         _edata = .;
@@ -57,15 +58,19 @@ SECTIONS {
         . += SIZEOF(.percpu.template);
         . = ALIGN(MAX(64, ALIGNOF(.percpu.template)));
         __percpu_runtime_end = .;
+        . += DEFINED(__p4_smp) ? (__percpu_runtime_end - __percpu_runtime_start) : 0;
         __bss_stop = .;
     } > RAM
     .stack (NOLOAD) : ALIGN(16) {
         __cpu0_stack = .;
         /* Startup plus a scheduler/IRQ-return stack may coexist on CPU0. */
-        . += 32K;
+        . += DEFINED(__p4_smp) ? 16K : 32K;
         __cpu0_stack_top = .;
+        __cpu1_stack = .;
+        . += DEFINED(__p4_smp) ? 8K : 0;
+        __cpu1_stack_top = .;
     } > RAM
-    __kernel_code_end = ALIGN(__cpu0_stack_top, 4096);
+    __kernel_code_end = ALIGN(__cpu1_stack_top, 4096);
     __heap_limit = (ORIGIN(RAM) + LENGTH(RAM)) & ~4095;
     _end = __kernel_code_end;
     /DISCARD/ : { *(.eh_frame .eh_frame_hdr .comment .note .note.*) }

@@ -10,7 +10,7 @@ arceos-bare = ["dep:ax-std", "ax-std/arceos-bare"]
 esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
 p4-cumulative = ["esp32p4", "dep:qemu-rv32-sched", "dep:rtos-perf", "dep:axplat-esp32p4"]
 rv32f-probe = ["p4-cumulative", "qemu-rv32-sched/rv32f-probe"]
-smp = ["p4-cumulative", "ax-std/smp", "ax-std/ipi", "dep:ax-runtime", "dep:ax-ipi"]
+smp = ["p4-cumulative", "ax-std/smp", "ax-std/ipi", "dep:ax-runtime", "ax-runtime/static-task-pool", "dep:ax-ipi"]
 
 [[package.metadata.clippy.configurations]]
 name = "qemu-riscv32"

@@ -98,6 +98,13 @@ impl GlobalAllocator {
 
     /// Allocate arbitrary number of bytes.
     pub fn alloc(&self, layout: Layout) -> AllocResult<NonNull<u8>> {
+        #[cfg(feature = "static-task-pool")]
+        if core::ptr::eq(self, &GLOBAL_ALLOCATOR) {
+            if crate::static_task_pool::is_constructing() {
+                return Err(crate::AllocError::NoMemory);
+            }
+            crate::static_task_pool::record_heap_allocation();
+        }
         let ptr =
             crate::retry_after_registered_reclaim(crate::layout_reclaim_pages(layout), || {
                 self.inner
@@ -115,6 +122,12 @@ impl GlobalAllocator {
 
     /// Gives back the allocated region.
     pub fn dealloc(&self, pos: NonNull<u8>, layout: Layout) {
+        #[cfg(feature = "static-task-pool")]
+        if core::ptr::eq(self, &GLOBAL_ALLOCATOR) {
+            // Only the unsafe GlobalAlloc interface can return pool pointers.
+            assert!(!crate::static_task_pool::contains(pos));
+            crate::static_task_pool::record_heap_free();
+        }
         unsafe {
             self.inner
                 .lock_irqsave()
@@ -134,6 +147,13 @@ impl GlobalAllocator {
         alignment: usize,
         kind: UsageKind,
     ) -> AllocResult<usize> {
+        #[cfg(feature = "static-task-pool")]
+        if core::ptr::eq(self, &GLOBAL_ALLOCATOR) {
+            if crate::static_task_pool::is_constructing() {
+                return Err(crate::AllocError::NoMemory);
+            }
+            crate::static_task_pool::record_heap_allocation();
+        }
         let size = num_pages
             .checked_mul(PAGE_SIZE)
             .ok_or(crate::AllocError::InvalidParam)?;
@@ -177,6 +197,11 @@ impl GlobalAllocator {
 
     /// Gives back the allocated pages.
     pub fn dealloc_pages(&self, pos: usize, num_pages: usize, kind: UsageKind) {
+        #[cfg(feature = "static-task-pool")]
+        if core::ptr::eq(self, &GLOBAL_ALLOCATOR) {
+            assert!(!crate::static_task_pool::contains_address(pos));
+            crate::static_task_pool::record_heap_free();
+        }
         let size = num_pages * PAGE_SIZE;
         let ptr = NonNull::new(pos as *mut u8).expect("dealloc_pages null ptr");
         unsafe {
@@ -319,6 +344,12 @@ pub fn global_add_memory(start_vaddr: usize, size: usize) -> AllocResult {
 
 unsafe impl GlobalAlloc for GlobalAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        #[cfg(feature = "static-task-pool")]
+        if core::ptr::eq(self, &GLOBAL_ALLOCATOR)
+            && let Some(result) = crate::static_task_pool::allocate(layout)
+        {
+            return result.map_or(core::ptr::null_mut(), NonNull::as_ptr);
+        }
         let inner = move || {
             if let Ok(ptr) = GlobalAllocator::alloc(self, layout) {
                 ptr.as_ptr()
@@ -360,6 +391,13 @@ unsafe impl GlobalAlloc for GlobalAllocator {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         let ptr = NonNull::new(ptr).expect("dealloc null ptr");
+        #[cfg(feature = "static-task-pool")]
+        if core::ptr::eq(self, &GLOBAL_ALLOCATOR) && crate::static_task_pool::contains(ptr) {
+            // SAFETY: GlobalAlloc callers surrender one live allocation of
+            // this instance with the original layout, exactly once.
+            unsafe { crate::static_task_pool::release(ptr) };
+            return;
+        }
         let inner = || GlobalAllocator::dealloc(self, ptr, layout);
 
         #[cfg(feature = "tracking")]

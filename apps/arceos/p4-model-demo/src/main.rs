@@ -9,6 +9,8 @@ mod line;
 mod primitives;
 #[cfg(all(target_arch = "riscv32", feature = "smp"))]
 mod smp_probe;
+#[cfg(all(target_arch = "riscv32", feature = "smp"))]
+mod static_pool_probe;
 #[cfg(feature = "esp32p4")]
 mod uart;
 
@@ -835,6 +837,7 @@ pub extern "C" fn main() {
         {
             smp_probe::run();
             thread::sleep(Duration::from_millis(200));
+            static_pool_probe::run();
         }
         qemu_rv32_sched::run();
         primitives::run();

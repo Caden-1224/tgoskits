@@ -24,7 +24,7 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 ```
 
 第一条命令复位、采集启动日志并验证交互（必须退出成功并输出 `P4_UART_OK`）；
-第二条命令离线检查该日志，不能代替第一条。镜像先执行 [CLIC 两源嵌套与阈值对照](../../../platforms/axplat-esp32p4/CLIC-NESTED-PROBE.md)，再恢复 ArceOS 的陷阱入口，不为运行时驱动开启嵌套。其后依次验证双核在线、双向 IPI、跨核原子累加、屏蔽目标核定时器 IRQ 时的双向 FIFO 抢占，以及原有 FIFO/定时器、NOHZ/RR/提前通知、
+第二条命令离线检查该日志，不能代替第一条。镜像先执行 [CLIC 两源嵌套与阈值对照](../../../platforms/axplat-esp32p4/CLIC-NESTED-PROBE.md)，再恢复 ArceOS 的陷阱入口，不为运行时驱动开启嵌套。其后依次验证双核在线、双向 IPI、跨核原子累加、屏蔽目标核定时器 IRQ 时的双向 FIFO 抢占、[静态任务池](#静态任务池)，以及原有 FIFO/定时器、NOHZ/RR/提前通知、
 任务上下文 Queue/Semaphore/EventGroup/TaskNotification、紧凑优先级、常规性能和唤醒剖析，
 最后进入模型与 UART。累计版 UART 空闲轮询为 2 ms；10 ms 采样周期、15 ms 门槛、
 样本数和串口协议不变。用构建配置、镜像哈希和原始日志记录验收。
@@ -33,6 +33,14 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 `target/p4/cumulative/p4-cumulative.bin`，用 `scripts/p4/check-cumulative.sh --single-core cumulative-serial.log`
 检查。请求窗口未收满时可提高 `-MaxBoundaryRequests`，不会改变板端采样数或门槛。
 单独的模型和调度入口仍用原配置。
+
+### 静态任务池
+
+双核累计镜像同时支持 `ax_runtime::thread::spawn_static` 和普通任务创建。前者只接受固定亲和性的 FIFO 内核任务，栈为 5120 B、16 B 对齐。一个 8192 B 静态槽容纳该栈、运行时上下文、任务名和调度对象，包含内嵌的 `TaskNotification` 等待状态；不支持分页、内核 TLS 或故障注入配置。槽被占用返回 `ThreadBusy`；槽内空间不足返回 `NoMemory`，不回退到堆。仍受共享调度槽位容量限制：为静态槽腾出 L2 RAM，双核累计配置的共享上限从 16 降为 12（含内核线程）；不启用静态池的配置不变。
+
+创建只在未发布的内核构造阶段把本核分配重定向到槽；任务发布和运行恢复普通分配规则。槽按地址接收归还，等待运行时释放栈和上下文、调度器释放对象，以及跨核唤醒和强弱引用全部结束；单独的 `Exited` 或 `join` 不代表槽空闲。启动、普通任务、日志、会阻塞的 `join`、会分配的同步 API 和任务体主动申请的内存不在无堆承诺内。较小的静态任务栈也不能替换普通任务的默认栈。
+
+`P4_STATIC_POOL_OK` 先验证构造中途耗尽会回滚，再要求 CPU1 上的任务确实阻塞、由 CPU0 通知唤醒。退场后分别持有待处理的唤醒批次或弱句柄，确认都不能让槽提前重用。清理后复用同一对齐的池内栈地址；耗尽回滚及两次生命周期内 TLSF 的堆分配尝试和释放均为零。探针先用 Rust 全局分配器、TLSF 字节和页入口验证计数有效；审计期间不运行其他应用分配负载，计数包含两个核和回收线程。串口记录剩余堆，链接 map 记录静态区占用。显式单核镜像不启用此阶段。
 
 ### 可选：双核 RV32F 硬浮点
 

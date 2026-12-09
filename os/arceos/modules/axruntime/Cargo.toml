@@ -12,6 +12,7 @@ default = []
 
 ext-ld = []
 esp32p4 = ["ax-hal/esp32p4"]
+static-task-pool = ["ax-alloc/static-task-pool"]
 std-compat = []
 host-test = [
   "ax-gpu?/host-test",

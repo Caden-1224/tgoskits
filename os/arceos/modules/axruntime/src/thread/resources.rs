@@ -178,12 +178,10 @@ fn allocate_heap_stack(request: StackRequest) -> Result<StackHandle, RuntimeStat
         .map_err(|_| RuntimeStatus::InvalidArgument)?;
     let stack = super::allocation::try_box(core::mem::MaybeUninit::<RuntimeStack>::uninit())?;
     super::allocation::allocation_point()?;
-    let pointer = ax_alloc::global_allocator()
-        .alloc(layout)
-        .map_err(map_alloc_status)?;
+    let pointer = allocate_stack_bytes(layout)?;
     let base = pointer.as_ptr() as usize;
     let Some(usable_top) = base.checked_add(request.usable_size) else {
-        ax_alloc::global_allocator().dealloc(pointer, layout);
+        release_stack_bytes(pointer, layout);
         return Err(RuntimeStatus::InvalidArgument);
     };
     let stack = Box::write(
@@ -196,6 +194,30 @@ fn allocate_heap_stack(request: StackRequest) -> Result<StackHandle, RuntimeStat
     // SAFETY: Box::into_raw yields a non-null uniquely owned RuntimeStack that
     // stays live until deallocate_runtime_stack consumes this exact handle.
     Ok(unsafe { StackHandle::from_raw(Box::into_raw(stack).expose_provenance()) })
+}
+
+// Stack backing uses the Rust allocation pair only inside a construction
+// lane; all ordinary stacks keep the original explicit TLSF path.
+fn allocate_stack_bytes(layout: Layout) -> Result<NonNull<u8>, RuntimeStatus> {
+    #[cfg(feature = "static-task-pool")]
+    if ax_alloc::static_task_pool::is_constructing() {
+        // SAFETY: stack requests have positive size and a validated layout.
+        return NonNull::new(unsafe { alloc::alloc::alloc(layout) }).ok_or(RuntimeStatus::NoMemory);
+    }
+    ax_alloc::global_allocator()
+        .alloc(layout)
+        .map_err(map_alloc_status)
+}
+
+fn release_stack_bytes(pointer: NonNull<u8>, layout: Layout) {
+    #[cfg(feature = "static-task-pool")]
+    if ax_alloc::static_task_pool::contains_address(pointer.addr().get()) {
+        // SAFETY: callers surrender the unique allocation from allocate_stack_bytes
+        // with its original layout, either before publication or after switch tail.
+        unsafe { alloc::alloc::dealloc(pointer.as_ptr(), layout) };
+        return;
+    }
+    ax_alloc::global_allocator().dealloc(pointer, layout);
 }
 
 #[cfg(feature = "paging")]
@@ -294,7 +316,7 @@ pub(super) fn deallocate_runtime_stack(handle: StackHandle) -> RuntimeStatus {
 fn release_runtime_stack(stack: RuntimeStack) {
     match stack.backing {
         StackBacking::Heap { pointer, layout } => {
-            ax_alloc::global_allocator().dealloc(pointer, layout);
+            release_stack_bytes(pointer, layout);
         }
         #[cfg(feature = "paging")]
         StackBacking::VirtualPages { allocation, .. } => {

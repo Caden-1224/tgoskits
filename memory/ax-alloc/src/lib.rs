@@ -119,6 +119,9 @@ pub(crate) const fn layout_reclaim_pages(layout: Layout) -> usize {
 mod page;
 pub use page::GlobalPage;
 
+#[cfg(any(feature = "static-task-pool", test))]
+pub mod static_task_pool;
+
 /// Test-only counting wrapper around the selected backend allocator.
 ///
 /// Kernel axtests use it to prove that a call path never allocates: probe

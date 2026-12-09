@@ -15,6 +15,65 @@ pub fn builder(name: String) -> ThreadBuilder {
         })
 }
 
+/// Starts a pinned FIFO kernel task from the single static pool slot.
+///
+/// The stack and scheduler objects (including `TaskNotification` wait state)
+/// are reserved together. If the slot is still in use this returns
+/// `TaskError::ThreadBusy`; if the arena cannot fit the construction it
+/// returns the runtime no-memory error. Neither case falls back to the heap.
+/// Uses a 5 KiB stack. Like ordinary kernel threads, the entry function must
+/// stay within its stack budget. The task body can explicitly call APIs that
+/// allocate; only construction, notification wait/wake, and retirement are
+/// covered by the pool-backed path.
+#[cfg(feature = "static-task-pool")]
+pub fn spawn_static(
+    name: &'static str,
+    cpu: CpuId,
+    priority: ax_task::sched::RtPriority,
+    entry: fn(),
+) -> Result<ax_task::thread::ThreadHandle, TaskError> {
+    use ax_alloc::static_task_pool::{PoolError, construct};
+
+    const STACK_SIZE: usize = 5 * 1024;
+    if cfg!(any(
+        kernel_tls,
+        feature = "paging",
+        feature = "fault-injection"
+    )) {
+        return Err(TaskError::RuntimeFailure(RuntimeStatus::Unsupported as u32));
+    }
+    let cpu_count = ax_hal::cpu_num();
+    if cpu.as_usize() >= cpu_count {
+        return Err(TaskError::InvalidCpu(cpu.as_u32()));
+    }
+    ax_task::thread::current::validate_blocking_context()?;
+    // SAFETY: this is the built-in unpublished kernel constructor. It has no
+    // caller callbacks and cannot enter the scheduler before `publish` below.
+    let prepared = unsafe {
+        construct(|| {
+            let affinity = CpuSet::try_singleton(cpu_count, cpu)?;
+            let mut task_name = String::new();
+            task_name
+                .try_reserve_exact(name.len())
+                .map_err(|_| TaskError::RuntimeFailure(RuntimeStatus::NoMemory as u32))?;
+            task_name.push_str(name);
+            ThreadBuilder::new(task_name)
+                .stack_size(STACK_SIZE)
+                .policy(SchedulePolicy::fifo(priority))
+                .affinity(affinity)
+                .prepare(entry)
+        })
+    }
+    .map_err(|error| match error {
+        PoolError::Occupied => TaskError::ThreadBusy,
+        PoolError::NoCpuArea => TaskError::NotInitialized,
+        PoolError::UnsupportedAllocator => {
+            TaskError::RuntimeFailure(RuntimeStatus::Unsupported as u32)
+        }
+    })??;
+    prepared.publish()
+}
+
 /// Initial user address space and architecture-specific floating-point state.
 pub struct UserContextOptions {
     pub(super) address_space: TaskAddressSpace,

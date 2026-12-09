@@ -159,6 +159,8 @@ pub fn replace_current_user_fp_state(
 }
 #[cfg(all(feature = "qperf-metrics", any(feature = "ipi", feature = "wake-ipi")))]
 pub(crate) use scheduler_events::{record_scheduler_ipi_consume, record_scheduler_ipi_send};
+#[cfg(feature = "static-task-pool")]
+pub use spawn::spawn_static;
 pub use spawn::{UserContextOptions, builder, exit_current, prepare_user_thread};
 
 fn finish_initial_scheduler_switch() {

@@ -174,6 +174,23 @@ impl CpuSet {
         })
     }
 
+    /// Creates a set for one CPU without panicking on allocation failure.
+    pub fn try_singleton(cpu_count: usize, cpu: CpuId) -> Result<Self, super::TaskError> {
+        if cpu.as_usize() >= cpu_count {
+            return Err(super::TaskError::InvalidCpu(cpu.as_u32()));
+        }
+        let len = cpu_count.div_ceil(Self::BITS_PER_WORD);
+        let mut words = crate::thread::allocation::try_vec(len)?;
+        words.resize(len, 0);
+        let mut set = Self {
+            words,
+            topology_len: cpu_count,
+            allowed_count: 0,
+        };
+        set.insert(cpu);
+        Ok(set)
+    }
+
     /// Creates an empty CPU set for a topology.
     pub fn empty(cpu_count: usize) -> Self {
         Self {

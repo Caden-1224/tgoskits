@@ -90,7 +90,15 @@ pub(crate) fn initialize_primary(cpu_id: usize) -> Result<(), TaskError> {
         .with_nohz_full_mask(nohz_full);
     // On P4, each additional CPU duplicates the per-thread scheduler tables.
     #[cfg(all(feature = "esp32p4", target_arch = "riscv32"))]
-    let config = config.with_thread_capacity(if cpu_count > 1 { 16 } else { 32 });
+    let config = config.with_thread_capacity(if cpu_count == 1 {
+        32
+    } else if cfg!(feature = "static-task-pool") {
+        // Leave L2 RAM for the opt-in slot. The board suite exercises the
+        // largest live groups in this profile without shrinking their stacks.
+        12
+    } else {
+        16
+    });
     let capacities = (0..config.cpu_count())
         .map(|cpu| ax_hal::topology::cpu_capacity(cpu).ok_or(TaskError::InvalidConfiguration))
         .collect::<Result<Vec<_>, _>>()?;

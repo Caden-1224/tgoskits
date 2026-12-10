@@ -146,6 +146,9 @@ impl TaskSystem {
     /// its common tail can reuse that snapshot just as Linux keeps balancing
     /// decisions under one owner-rq transaction. Callers must not mutate the
     /// local runqueue or current dispatch between publication and this call.
+    // Keep the push scan's stack separate from the subsequent Fair balance
+    // scan. Both can run on the outgoing task's stack before a switch.
+    #[inline(never)]
     pub(in crate::sched::system::task_system) fn push_rt_deadline_from_root_domain(
         &self,
         mut cpu: Pin<&mut CpuLocal>,

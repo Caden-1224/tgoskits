@@ -30,6 +30,7 @@ use crate::{
 thread_local! {
     static CURRENT_THREAD: RefCell<Option<HostCurrent>> = const { RefCell::new(None) };
     static BEFORE_EXACT_WAKE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static BEFORE_PARK_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     static WAIT_CLAIM_DELIVERIES: Cell<usize> = const { Cell::new(0) };
     static BEFORE_WAIT_REGISTRATION: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     static TEST_CLOCK: RefCell<Option<Arc<AtomicU64>>> = const { RefCell::new(None) };
@@ -189,6 +190,11 @@ pub(crate) fn run_before_exact_wake_hook() {
     }
 }
 
+/// Pauses the next synthetic park before the host thread starts blocking.
+pub fn before_next_park_commit(hook: impl FnOnce() + 'static) {
+    BEFORE_PARK_COMMIT.with(|slot| assert!(slot.replace(Some(Box::new(hook))).is_none()));
+}
+
 /// Installs a controlled monotonic clock in nanoseconds for `f` on this host thread.
 /// Install the same clock on all participants in a timed synchronization test.
 pub fn with_monotonic_clock<T>(clock: Arc<AtomicU64>, f: impl FnOnce() -> T) -> T {
@@ -295,6 +301,9 @@ impl HostPark {
     /// Returns `true` when the deadline expired, matching
     /// `CurrentParkResume::deadline_expired`.
     pub(crate) fn commit(&mut self) -> bool {
+        if let Some(hook) = BEFORE_PARK_COMMIT.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
         enter_blocked();
         let deadline_expired = match self.deadline {
             None => {

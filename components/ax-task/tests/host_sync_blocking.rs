@@ -11,7 +11,7 @@
 use std::{
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -97,6 +97,38 @@ fn task_notification_wakes_a_blocked_owner_and_rejects_sends_after_exit() {
         assert_eq!(result.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(17));
         receiver.join().unwrap();
         assert_eq!(sender.send(23), Err(TaskNotificationError::Exited));
+    });
+}
+
+#[test]
+fn notification_from_another_thread_reaches_a_registered_park_before_commit() {
+    let _serial = test_lock();
+    init_main();
+    let sent = Arc::new(AtomicBool::new(false));
+    let (publish, registered) = mpsc::channel();
+    thread::scope(|scope| {
+        let released = Arc::clone(&sent);
+        let receiver = scope.spawn(move || {
+            init_current(fifo(24));
+            let sender = TaskNotification::current_sender().unwrap();
+            testing::before_next_park_commit(move || {
+                publish.send(sender).unwrap();
+                // Do not park in the handshake: that could consume the actual wake.
+                let start = Instant::now();
+                while !released.load(Ordering::Acquire) {
+                    assert!(start.elapsed() < Duration::from_secs(5), "sender stalled");
+                    thread::yield_now();
+                }
+            });
+            TaskNotification::wait(Some(Duration::from_secs(5)))
+        });
+        let sender = registered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let delivered = testing::wait_claim_deliveries();
+        let send = sender.send_from_isr(17);
+        sent.store(true, Ordering::Release);
+        assert_eq!(send, Ok(()));
+        assert_eq!(testing::wait_claim_deliveries(), delivered + 1);
+        assert_eq!(receiver.join().unwrap(), Ok(17));
     });
 }
 

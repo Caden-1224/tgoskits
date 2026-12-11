@@ -15,7 +15,7 @@ use alloc::sync::Arc;
 use core::{
     hint::spin_loop,
     ptr,
-    sync::atomic::{AtomicPtr, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
 };
 
 use crate::thread::ThreadWakeHandle;
@@ -47,27 +47,19 @@ struct WaiterSentinel {
 }
 
 static PENDING_WAITER_SENTINEL: WaiterSentinel = WaiterSentinel { _tag: 1 };
-static NOTIFYING_WAITER_SENTINEL: WaiterSentinel = WaiterSentinel { _tag: 2 };
-static NOTIFYING_PENDING_WAITER_SENTINEL: WaiterSentinel = WaiterSentinel { _tag: 3 };
-
-fn waiter_sentinel(sentinel: &'static WaiterSentinel) -> *mut IrqWaitNode {
-    ptr::from_ref(sentinel).cast_mut().cast()
-}
 
 fn pending_waiter() -> *mut IrqWaitNode {
-    waiter_sentinel(&PENDING_WAITER_SENTINEL)
+    ptr::from_ref(&PENDING_WAITER_SENTINEL).cast_mut().cast()
 }
 
-fn notifying_waiter() -> *mut IrqWaitNode {
-    waiter_sentinel(&NOTIFYING_WAITER_SENTINEL)
-}
+// Unlike a shared sentinel, the tagged slot identifies the notification
+// that owns cleanup even if the fallback swap opens the slot to new work.
+// Tagged pointers are non-owning; the notifier retains the Arc.
+const NOTIFYING: usize = 1;
+const NOTIFYING_PENDING: usize = 2;
 
-fn notifying_pending_waiter() -> *mut IrqWaitNode {
-    waiter_sentinel(&NOTIFYING_PENDING_WAITER_SENTINEL)
-}
-
-fn is_notification_sentinel(waiter: *mut IrqWaitNode) -> bool {
-    waiter == notifying_waiter() || waiter == notifying_pending_waiter()
+fn is_notifying(waiter: *mut IrqWaitNode) -> bool {
+    waiter.addr() & NOTIFYING != 0
 }
 
 fn registration_phase(state: u64) -> RegistrationPhase {
@@ -97,13 +89,19 @@ impl IrqWaitWake {
 struct IrqWaitNode {
     wake: IrqWaitWake,
     state: AtomicU64,
+    // Keep the address unpublished for a new generation while an older
+    // token can still try to remove it from the cell.
+    token_live: AtomicBool,
 }
+
+const _: () = assert!(core::mem::align_of::<IrqWaitNode>() >= 4);
 
 impl IrqWaitNode {
     fn new(wake: IrqWaitWake) -> Self {
         Self {
             wake,
             state: AtomicU64::new(registration_state(0, RegistrationPhase::Detached)),
+            token_live: AtomicBool::new(false),
         }
     }
 
@@ -143,12 +141,12 @@ impl IrqWaitNode {
 
     fn begin_notification(&self) -> u64 {
         let state = self.state.load(Ordering::Acquire);
-        let generation = registration_generation(state);
         assert_eq!(
             registration_phase(state),
             RegistrationPhase::Attached,
-            "an IRQ wait cell took a registration it no longer owned"
+            "an IRQ wait cell took a registration it no longer owned",
         );
+        let generation = registration_generation(state);
         self.state
             .compare_exchange(
                 state,
@@ -156,7 +154,7 @@ impl IrqWaitNode {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
-            .expect("IRQ wait registration ownership changed after cell removal");
+            .expect("an IRQ wait registration changed after its cell owner was taken");
         generation
     }
 
@@ -258,12 +256,17 @@ impl IrqWaitToken<'_> {
     /// release; [`IrqWaitDrain::finish`] performs that bounded wait. Hard-IRQ
     /// teardown must defer the drain to a task-context worker.
     pub fn detach(self) -> IrqWaitDrain {
-        let cell = self.cell;
-        cell.detach(self)
+        self.cell.detach(self, || {})
     }
 
     fn belongs_to(&self, cell: &IrqWaitCell) -> bool {
         ptr::eq(self.cell, cell)
+    }
+}
+
+impl Drop for IrqWaitToken<'_> {
+    fn drop(&mut self) {
+        self.registration.token_live.store(false, Ordering::Release);
     }
 }
 
@@ -371,7 +374,15 @@ impl IrqWaitCell {
         registration: &IrqWaitRegistration,
     ) -> IrqRegisterResult<'cell> {
         let registration = Arc::clone(&registration.node);
+        if registration
+            .token_live
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return IrqRegisterResult::Occupied;
+        }
         let Some(generation) = registration.reserve() else {
+            registration.token_live.store(false, Ordering::Release);
             return IrqRegisterResult::Occupied;
         };
         let registration_ptr = publish_cell_owner(Arc::clone(&registration));
@@ -429,15 +440,16 @@ impl IrqWaitCell {
         }
     }
 
-    fn detach(&self, token: IrqWaitToken<'_>) -> IrqWaitDrain {
+    fn detach(&self, token: IrqWaitToken<'_>, before_remove: impl FnOnce()) -> IrqWaitDrain {
         assert!(
             token.belongs_to(self),
             "an IRQ wait token must be detached by its publishing cell"
         );
-        let registration = token.registration;
+        let registration = &token.registration;
         let state = registration.state.load(Ordering::Acquire);
         if registration_generation(state) == token.generation {
-            let registration_ptr = Arc::as_ptr(&registration).cast_mut();
+            let registration_ptr = Arc::as_ptr(registration).cast_mut();
+            before_remove();
             if self
                 .waiter
                 .compare_exchange(
@@ -455,7 +467,7 @@ impl IrqWaitCell {
             }
         }
         IrqWaitDrain {
-            registration,
+            registration: Arc::clone(registration),
             generation: token.generation,
         }
     }
@@ -478,15 +490,13 @@ impl IrqWaitCell {
         // interrupt state; the preemption scope below never nests into it.
         let _preempt = (!crate::runtime::task_runtime::in_hard_irq())
             .then(crate::runtime::lock::PreemptScope::enter);
-        self.notify_claimed()
+        self.notify_claimed(IRQ_NOTIFY_CAS_BUDGET, || {})
     }
 
-    fn notify_claimed(&self) -> IrqNotifyResult {
+    fn notify_claimed(&self, cas_budget: usize, after_take: impl FnOnce()) -> IrqNotifyResult {
         let pending = pending_waiter();
-        let notifying = notifying_waiter();
-        let notifying_pending = notifying_pending_waiter();
         let mut observed = self.waiter.load(Ordering::Acquire);
-        for _ in 0..IRQ_NOTIFY_CAS_BUDGET {
+        for _ in 0..cas_budget {
             if observed == pending {
                 match self.waiter.compare_exchange(
                     pending,
@@ -501,13 +511,13 @@ impl IrqWaitCell {
                     }
                 }
             }
-            if observed == notifying_pending {
-                return IrqNotifyResult::Pending;
-            }
-            if observed == notifying {
+            if is_notifying(observed) {
+                if observed.addr() & NOTIFYING_PENDING != 0 {
+                    return IrqNotifyResult::Pending;
+                }
                 match self.waiter.compare_exchange(
-                    notifying,
-                    notifying_pending,
+                    observed,
+                    observed.map_addr(|addr| addr | NOTIFYING_PENDING),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 ) {
@@ -532,6 +542,7 @@ impl IrqWaitCell {
                     }
                 }
             }
+            let notifying = observed.map_addr(|addr| addr | NOTIFYING);
             match self.waiter.compare_exchange(
                 observed,
                 notifying,
@@ -542,8 +553,9 @@ impl IrqWaitCell {
                     // SAFETY: the successful CAS transferred the cell-owned
                     // raw reference to this notifier.
                     let registration = unsafe { take_cell_owner(waiter) };
+                    after_take();
                     let (generation, result) = Self::wake_registration(&registration);
-                    self.finish_notification(result);
+                    self.finish_notification(notifying, result);
                     registration.finish_notification(generation);
                     return Self::notification_result(result);
                 }
@@ -555,12 +567,13 @@ impl IrqWaitCell {
         // Keeping the sentinel after displacing a waiter may cause one
         // task-context recheck, but it cannot lose the notification.
         let waiter = self.waiter.swap(pending, Ordering::AcqRel);
-        if waiter.is_null() || waiter == pending || is_notification_sentinel(waiter) {
+        if waiter.is_null() || waiter == pending || is_notifying(waiter) {
             return IrqNotifyResult::Pending;
         }
         // SAFETY: swap transferred the displaced cell-owned raw reference to
         // this notifier; null and the sentinel were rejected above.
         let registration = unsafe { take_cell_owner(waiter) };
+        after_take();
         let (generation, result) = Self::wake_registration(&registration);
         registration.finish_notification(generation);
         Self::notification_result(result)
@@ -568,17 +581,15 @@ impl IrqWaitCell {
 
     /// Reports whether an IRQ is coalesced for the next registration.
     pub fn is_pending(&self) -> bool {
-        matches!(
-            self.waiter.load(Ordering::Acquire),
-            waiter if waiter == pending_waiter() || waiter == notifying_pending_waiter()
-        )
+        let waiter = self.waiter.load(Ordering::Acquire);
+        waiter == pending_waiter() || waiter.addr() & NOTIFYING_PENDING != 0
     }
 
     /// Observes an attached waiter without dereferencing its published owner.
     #[cfg(feature = "fault-injection")]
     pub fn has_waiter_for_test(&self) -> bool {
         let waiter = self.waiter.load(Ordering::Acquire);
-        !waiter.is_null() && waiter != pending_waiter() && !is_notification_sentinel(waiter)
+        !waiter.is_null() && waiter != pending_waiter() && !is_notifying(waiter)
     }
 
     fn wake_registration(registration: &IrqWaitNode) -> (u64, crate::thread::WakeResult) {
@@ -587,10 +598,9 @@ impl IrqWaitCell {
         (generation, result)
     }
 
-    fn finish_notification(&self, result: crate::thread::WakeResult) {
+    fn finish_notification(&self, notifying: *mut IrqWaitNode, result: crate::thread::WakeResult) {
         let pending = pending_waiter();
-        let notifying = notifying_waiter();
-        let notifying_pending = notifying_pending_waiter();
+        let notifying_pending = notifying.map_addr(|addr| addr | NOTIFYING_PENDING);
         let delivered = matches!(
             result,
             crate::thread::WakeResult::Notified | crate::thread::WakeResult::AlreadyPending
@@ -601,17 +611,15 @@ impl IrqWaitCell {
                 if delivered { ptr::null_mut() } else { pending }
             } else if observed == notifying_pending {
                 pending
-            } else if observed == pending {
-                return;
             } else {
-                panic!("IRQ wait cell notification ownership changed while wake was in flight");
+                // The fallback swap already published a pending event. It
+                // may have been consumed and a new owner may be active now.
+                return;
             };
-            match self.waiter.compare_exchange_weak(
-                observed,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
+            match self
+                .waiter
+                .compare_exchange(observed, next, Ordering::AcqRel, Ordering::Acquire)
+            {
                 Ok(_) => return,
                 Err(current) => observed = current,
             }
@@ -637,7 +645,7 @@ impl Drop for IrqWaitCell {
             return;
         }
         assert!(
-            !is_notification_sentinel(waiter),
+            !is_notifying(waiter),
             "exclusive IRQ wait cell teardown found an in-flight notifier",
         );
 
@@ -662,3 +670,6 @@ impl Default for IrqWaitCell {
 
 #[cfg(all(test, not(miri)))]
 mod loom_tests;
+
+#[cfg(all(test, feature = "host-test"))]
+mod tests;

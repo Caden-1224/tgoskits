@@ -8,6 +8,7 @@
 #![no_main]
 
 use ax_std::{
+    os::arceos::modules::ax_hal::time::monotonic_time_nanos,
     println,
     sync::{
         Arc, EventGroup, EventWaitMode,
@@ -117,13 +118,16 @@ fn run_reset() {
     let timer = SoftwareTimer::new();
     let done = Arc::new(EventGroup::new(0));
     let fired = Arc::new(AtomicU32::new(0));
+    let fired_at = Arc::new(AtomicU64::new(0));
     let callback_fired = Arc::clone(&fired);
+    let callback_fired_at = Arc::clone(&fired_at);
     let callback_done = Arc::clone(&done);
     timer
         .start_once(
             Duration::from_millis(200),
             Arc::new(move || {
                 callback_fired.store(1, Ordering::Release);
+                callback_fired_at.store(monotonic_time_nanos(), Ordering::Release);
                 callback_done.set(1);
             }),
         )
@@ -137,6 +141,11 @@ fn run_reset() {
         "reset must discard the old deadline"
     );
     wait(&done, Duration::from_secs(1));
+    let fired_at = fired_at.load(Ordering::Acquire);
+    assert!(
+        fired_at >= new_deadline.as_nanos(),
+        "reset callback ran before the replacement deadline"
+    );
     thread::sleep(Duration::from_millis(20));
     assert_eq!(fired.load(Ordering::Acquire), 1);
     assert!(!timer.is_active());
@@ -168,17 +177,24 @@ fn run_stop_while_callback_runs() {
     let timer = SoftwareTimer::new();
     let entered = Arc::new(EventGroup::new(0));
     let release = Arc::new(EventGroup::new(0));
+    let finished = Arc::new(EventGroup::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
+    let elapsed_ns = Arc::new(AtomicU64::new(0));
     let callback_entered = Arc::clone(&entered);
     let callback_release = Arc::clone(&release);
+    let callback_finished = Arc::clone(&finished);
     let callback_calls = Arc::clone(&calls);
+    let callback_elapsed = Arc::clone(&elapsed_ns);
     timer
         .start_periodic(
             Duration::from_millis(10),
             Arc::new(move || {
+                let start = monotonic_time_nanos();
                 callback_calls.fetch_add(1, Ordering::Relaxed);
                 callback_entered.set(1);
                 wait(&callback_release, Duration::from_secs(1));
+                callback_elapsed.store(monotonic_time_nanos() - start, Ordering::Release);
+                callback_finished.set(1);
             }),
         )
         .expect("start periodic timer");
@@ -188,9 +204,11 @@ fn run_stop_while_callback_runs() {
         "stop must report the executing arm"
     );
     release.set(1);
+    wait(&finished, Duration::from_secs(1));
     thread::sleep(Duration::from_millis(40));
     assert_eq!(calls.load(Ordering::Acquire), 1);
     assert!(!timer.is_active());
+    assert!(elapsed_ns.load(Ordering::Acquire) > 0);
     println!("TIMER_STOP_RUNNING_OK calls=1 stopped_running_callback=true");
 }
 
@@ -241,5 +259,9 @@ pub extern "C" fn main() {
     run_reset();
     run_drop();
     run_periodic_drop();
-    println!("QEMU_RV32_TIMER_OK");
+    if cfg!(feature = "esp32p4") {
+        println!("P4_TIMER_OK");
+    } else {
+        println!("QEMU_RV32_TIMER_OK");
+    }
 }

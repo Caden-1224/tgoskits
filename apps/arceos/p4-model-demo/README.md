@@ -25,7 +25,7 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 
 第一条命令复位、采集启动日志并验证交互（必须退出成功并输出 `P4_UART_OK`）；
 第二条命令离线检查该日志，不能代替第一条。镜像先执行 [CLIC 两源嵌套与阈值对照](../../../platforms/axplat-esp32p4/CLIC-NESTED-PROBE.md)，再恢复 ArceOS 的陷阱入口，不为运行时驱动开启嵌套。其后依次验证双核在线、双向 IPI、跨核原子累加、屏蔽目标核定时器 IRQ 时的双向 FIFO 抢占、[静态任务池](#静态任务池)，以及原有 FIFO/定时器、NOHZ/RR/提前通知、
-任务上下文 Queue/Semaphore/EventGroup/TaskNotification、紧凑优先级、常规性能和唤醒剖析，
+[软件定时器](#软件定时器)、任务上下文 Queue/Semaphore/EventGroup/TaskNotification、紧凑优先级、常规性能和唤醒剖析，
 最后进入模型与 UART。累计版 UART 空闲轮询为 2 ms；10 ms 采样周期、15 ms 门槛、
 样本数和串口协议不变。用构建配置、镜像哈希和原始日志记录验收。
 
@@ -36,11 +36,17 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 
 ### 静态任务池
 
-双核累计镜像同时支持 `ax_runtime::thread::spawn_static` 和普通任务创建。前者只接受固定亲和性的 FIFO 内核任务，栈为 5120 B、16 B 对齐。一个 8192 B 静态槽容纳该栈、运行时上下文、任务名和调度对象，包含内嵌的 `TaskNotification` 等待状态；不支持分页、内核 TLS 或故障注入配置。槽被占用返回 `ThreadBusy`；槽内空间不足返回 `NoMemory`，不回退到堆。仍受共享调度槽位容量限制：为静态槽腾出 L2 RAM，双核累计配置的共享上限从 16 降为 12（含内核线程）；不启用静态池的配置不变。
+双核累计镜像同时支持 `ax_runtime::thread::spawn_static` 和普通任务创建。前者只接受固定亲和性的 FIFO 内核任务，栈为 5120 B、16 B 对齐。一个 8192 B 静态槽容纳该栈、运行时上下文、任务名和调度对象，包含内嵌的 `TaskNotification` 等待状态；不支持分页、内核 TLS 或故障注入配置。槽被占用返回 `ThreadBusy`；槽内空间不足返回 `NoMemory`，不回退到堆。仍受共享调度槽位容量限制：为静态槽腾出 L2 RAM，双核累计配置的共享上限为 12（含内核线程）；显式单核保留 32。
 
 创建只在未发布的内核构造阶段把本核分配重定向到槽；任务发布和运行恢复普通分配规则。槽按地址接收归还，等待运行时释放栈和上下文、调度器释放对象，以及跨核唤醒和强弱引用全部结束；单独的 `Exited` 或 `join` 不代表槽空闲。启动、普通任务、日志、会阻塞的 `join`、会分配的同步 API 和任务体主动申请的内存不在无堆承诺内。较小的静态任务栈也不能替换普通任务的默认栈。
 
 `P4_STATIC_POOL_OK` 先验证构造中途耗尽会回滚，再要求 CPU1 上的任务确实阻塞、由 CPU0 通知唤醒。退场后分别持有待处理的唤醒批次或弱句柄，确认都不能让槽提前重用。清理后复用同一对齐的池内栈地址；耗尽回滚及两次生命周期内 TLSF 的堆分配尝试和释放均为零。探针先用 Rust 全局分配器、TLSF 字节和页入口验证计数有效；审计期间不运行其他应用分配负载，计数包含两个核和回收线程。串口记录剩余堆，链接 map 记录静态区占用。显式单核镜像不启用此阶段。
+
+### 软件定时器
+
+累计镜像在 `P4_SCHED_OK` 之后复用 #38 的 `SoftwareTimer`，验收单次、周期、`stop`、`reset` 弃用旧截止时间，以及最后一个句柄析构后已武装定时器仍会触发。串口逐项输出 `P4_TIMER_ONESHOT`、`P4_TIMER_PERIODIC`、`P4_TIMER_RESET`、`P4_TIMER_DROP`、`P4_TIMER_STOP_RUNNING` 和 `P4_TIMER_CROSS`，最后输出 `P4_TIMER_OK`。回调探针将当前线程 ID 与本核注册的 `ktimers` 服务线程 ID 比对，并检查 FIFO-1 和非硬中断上下文。双核还要求 CPU1 的 FIFO 线程注册的定时器在 `ktimers/1` 上回调；显式单核输出 `P4_TIMER_CROSS_SKIPPED cpus=1`。`stop` 和 `reset` 都用 `EventGroup` 握手，在首个回调返回前改变定时器状态；静默窗口仅用于检测意外的额外触发。
+
+`P4_PROBE=timer` 可单独构建、烧录和检查定时器探针，便于开发排障；默认沿用累计镜像的 32 档紧凑 RT 优先级表。紧凑 RV32 的显式单核与双核使用相同的 16 项工作批次上限，以限制调度路径上的栈占用；任务容量和栈大小不变。独立镜像不替代双核累计验收。#46 的原始日志、镜像哈希和失败对照在本地 `project/evidence/p4-timer/`（`project/` 不提交）。
 
 ### 可选：双核 RV32F 硬浮点
 
@@ -53,7 +59,7 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 
 裸机 CLIC/固定 1 kHz ISR/定时器寄存器探针和 ESP-IDF 摄像头不能在此运行时原样运行，
 仍走独立配置。此镜像验证 ArceOS 的定时唤醒、节拍恢复和抢占，不用其 tick 计数代替裸机时序；
-累计时延样本也不替代 #41 的受控 A/B。软件定时器和 FreeRTOS C ABI 尚未纳入。
+累计时延样本也不替代 #41 的受控 A/B。FreeRTOS C ABI 尚未纳入。
 
 ## 构建与运行
 
@@ -70,6 +76,13 @@ P4_PROBE=sched scripts/p4/hello.sh check COM5
 P4_PROBE=model scripts/p4/hello.sh build
 P4_PROBE=model scripts/p4/hello.sh flash COM5
 P4_PROBE=model scripts/p4/hello.sh check COM5
+
+# 单独开发定时器探针（累计镜像仍是主验收）
+P4_PROBE=timer FEATURES=smp scripts/p4/hello.sh build
+P4_PROBE=timer FEATURES=smp scripts/p4/hello.sh flash COM5
+P4_PROBE=timer scripts/p4/hello.sh monitor COM5 > timer-serial.log 2>&1
+# 监视至少 180 秒后退出，再检查日志。
+P4_PROBE=timer scripts/p4/hello.sh check-log timer-serial.log
 ```
 
 `check` 只在串口出现且仅出现一次 `P4_MODEL_OK`、72/72 向量一致、100 次推理计时、两阶段各 100 个唤醒样本、超期 0 次、堆可用量不变、且没有 panic/断言失败时返回 0。

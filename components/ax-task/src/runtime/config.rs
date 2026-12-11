@@ -22,14 +22,13 @@ pub const DEFAULT_DEADLINE_CAP_PERCENT: u8 = 95;
 /// capacity failure after a thread has been published.
 pub const DEFAULT_THREAD_CAPACITY: usize = 4096;
 /// Default bounded work budget for scheduler inboxes and timers.
-// Compact RV32 SMP has small stacks; several owner-work passes use this
-// bound for fixed scratch arrays as well as the runtime drain budget.
-pub const DEFAULT_BATCH_LIMIT: usize =
-    if cfg!(feature = "smp") && crate::sched::algorithm::COMPACT_RT_PRIORITIES {
-        16
-    } else {
-        64
-    };
+// Compact RV32 uses small stacks on both UP and SMP. Fixed scratch arrays
+// in owner control and deferred work use this bound too.
+pub const DEFAULT_BATCH_LIMIT: usize = if crate::sched::algorithm::COMPACT_RT_PRIORITIES {
+    16
+} else {
+    64
+};
 /// Maximum PI owner-chain depth walked in one non-preemptible transaction.
 ///
 /// Linux can use a larger default because `rt_mutex_adjust_prio_chain()` drops

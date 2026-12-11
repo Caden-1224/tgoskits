@@ -53,6 +53,14 @@ pub fn start_current_ktimer_service(stack_size: usize) -> Result<(), TaskError> 
     Ok(())
 }
 
+/// Returns the installed soft-timer service thread on the calling CPU.
+///
+/// Returns `None` when the runtime or service has not been installed yet.
+pub fn current_ktimer_service_thread() -> Option<ThreadId> {
+    let _irq = RuntimeIrqGuard::enter();
+    current_cpu_remote()?.ktimer_worker()
+}
+
 fn current_ktimer_remote(expected: CpuId) -> Result<&'static CpuRemote, TaskError> {
     let _irq = RuntimeIrqGuard::enter();
     let remote = current_cpu_remote().ok_or(TaskError::NotInitialized)?;

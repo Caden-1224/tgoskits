@@ -7,6 +7,9 @@ publish = false
 [features]
 default = ["arceos-bare"]
 arceos-bare = ["dep:ax-std", "ax-std/arceos-bare"]
+esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
+# This bare demo supports SMP only on ESP32-P4.
+smp = ["esp32p4", "ax-std/smp"]
 
 [dependencies]
 ax-std = { workspace = true, optional = true, default-features = false }

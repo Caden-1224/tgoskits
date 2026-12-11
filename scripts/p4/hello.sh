@@ -21,12 +21,16 @@ case $probe in
     clic-nested) expected=P4_CLIC_NESTED_OK; start=P4_CLIC_NESTED_START ;;
     tick) expected=P4_TICK_OK; start=P4_TICK_START ;;
     sched) expected=P4_SCHED_OK; start='platform = esp32p4' ;;
+    timer) expected=P4_TIMER_OK; start='platform = esp32p4' ;;
     irq-latency) expected=P4_IRQ_LATENCY_OK; start=P4_IRQ_LATENCY_START ;;
     rtos-perf) expected='RTOS_PERF_OK env=p4'; start='RTOS_PERF_START env=p4' ;;
     model) expected=P4_MODEL_OK; start=P4_MODEL_START ;;
-    *) fail 'P4_PROBE must be hello, clic, clic-nested, tick, sched, irq-latency, rtos-perf or model' ;;
+    *) fail 'P4_PROBE must be hello, clic, clic-nested, tick, sched, timer, irq-latency, rtos-perf or model' ;;
 esac
 example="p4-$probe"
+if [[ $probe == timer && ,${features}, != *,esp32p4,* ]]; then
+    features="${features:+$features,}esp32p4"
+fi
 case $nohz_probe in
     0) ;;
     1)
@@ -55,17 +59,24 @@ flash_path() {
 }
 
 build_direct() {
-    if [[ $probe == sched || $probe == rtos-perf || $probe == model ]]; then
+    if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == model ]]; then
         local target_dir="$PWD/target/p4/arceos" package=qemu-rv32-sched
+        if [[ $probe == timer ]]; then package=qemu-rv32-timer; fi
         if [[ $probe == rtos-perf ]]; then package=rtos-perf; fi
         if [[ $probe == model ]]; then package=p4-model-demo; fi
         mkdir -p "$target_dir"
+        local -a smp_args=()
+        [[ ,${features}, == *,smp,* ]] && smp_args=(--smp 2)
+        # Use the cumulative board profile's RT table for the standalone timer.
+        local rt_levels=${AX_TASK_RT_PRIORITY_LEVELS:-}
+        if [[ $probe == timer ]]; then rt_levels=${rt_levels:-32}; fi
+        if [[ -n $rt_levels ]]; then local -x AX_TASK_RT_PRIORITY_LEVELS="$rt_levels"; fi
         # Reuse the board recipe and give each linked image a separate map.
-        local map_flag="-Clink-arg=-Map=target/p4/arceos/$example.map"
+        local map_flag="-Clink-arg=-Map=$target_dir/$example.map"
         CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS="${CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS:+$CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS }$map_flag" \
             RV32_NOHZ_PROBE="$nohz_probe" FEATURES="$features" CARGO_TARGET_DIR="$target_dir" \
             cargo xtask arceos build --preset qemu-riscv32 \
-            --package "$package" --config os/arceos/configs/esp32p4.toml
+            --package "$package" --config os/arceos/configs/esp32p4.toml "${smp_args[@]}"
         elf="$target_dir/$triplet_base/release/$package"
         image="$target_dir/$example.bin"
         # The XIP linker script assigns flash LMAs, including the .data copy.
@@ -103,7 +114,7 @@ build_direct() {
 }
 
 build_idf() {
-    [[ $probe != sched && $probe != rtos-perf && $probe != model && $probe != clic-nested ]] || fail 'This probe requires ROM direct boot'
+    [[ $probe != sched && $probe != timer && $probe != rtos-perf && $probe != model && $probe != clic-nested ]] || fail 'This probe requires ROM direct boot'
     build "$1"
     image="${map%.map}-idf.bin"
     "$espflash" save-image --chip esp32p4 --flash-size "$2" --min-chip-rev "$3" \
@@ -140,7 +151,7 @@ case $mode in
         esac
         print_image
         flash_baud=115200
-        if [[ $probe == sched || $probe == rtos-perf || $probe == model ]]; then flash_baud=460800; fi
+        if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == model ]]; then flash_baud=460800; fi
         "$espflash" write-bin --chip esp32p4 --port "$port" --baud "$flash_baud" \
             --non-interactive --skip-update-check 0x0 "$(flash_path "$image")"
         ;;
@@ -152,13 +163,14 @@ case $mode in
         ;;
     check|check-log)
         [[ -n $port && ( -z ${3:-} || $3 == --idf ) ]] || fail 'Usage: hello.sh {check PORT|check-log FILE} [--idf]'
-        [[ ${3:-} != --idf || ( $probe != sched && $probe != rtos-perf && $probe != model && $probe != clic-nested ) ]] || fail 'This probe requires ROM direct boot'
+        [[ ${3:-} != --idf || ( $probe != sched && $probe != timer && $probe != rtos-perf && $probe != model && $probe != clic-nested ) ]] || fail 'This probe requires ROM direct boot'
         if [[ $mode == check ]]; then
             log=$(mktemp)
             trap 'rm -f -- "$log"' EXIT
             status=0
             seconds=15
             if [[ $nohz_probe == 1 ]]; then seconds=60; fi
+            if [[ $probe == timer ]]; then seconds=180; fi
             if [[ $probe == rtos-perf ]]; then seconds=75; fi
             if [[ $probe == model ]]; then seconds=30; fi
             timeout --kill-after=5s -s INT "$seconds" "$espflash" monitor --chip esp32p4 --port "$port" \
@@ -179,7 +191,7 @@ case $mode in
             fail 'Probe failed, rebooted, or timed out'
         if [[ ${3:-} == --idf ]]; then
             grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Expected ESP-IDF second-stage bootloader'
-        elif [[ $probe == irq-latency || $probe == tick || $probe == clic-nested ]]; then
+        elif [[ $probe == irq-latency || $probe == tick || $probe == clic-nested || $probe == timer ]]; then
             ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Expected ROM direct boot (use check PORT --idf for IDF)'
         fi
         if [[ $probe == clic-nested ]]; then

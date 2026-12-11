@@ -11,6 +11,8 @@ mod primitives;
 mod smp_probe;
 #[cfg(all(target_arch = "riscv32", feature = "smp"))]
 mod static_pool_probe;
+#[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
+mod timer_probe;
 #[cfg(feature = "esp32p4")]
 mod uart;
 
@@ -840,6 +842,7 @@ pub extern "C" fn main() {
             static_pool_probe::run();
         }
         qemu_rv32_sched::run();
+        timer_probe::run();
         primitives::run();
         // Joined tasks can still have stacks queued for deferred reclamation.
         thread::sleep(Duration::from_millis(200));

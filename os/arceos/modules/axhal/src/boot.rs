@@ -118,4 +118,9 @@ pub fn boot_entropy() -> Option<[u8; 32]> {
 }
 
 #[cfg(not(any(test, feature = "host-test", target_arch = "riscv32")))]
-pub use crate::platform::{ExecutionSnapshot, HandoffError, PhysicalRange};
+#[doc(hidden)]
+pub use crate::platform::deferred_boot_console_failure;
+#[cfg(not(any(test, feature = "host-test", target_arch = "riscv32")))]
+pub use crate::platform::{
+    ExecutionSnapshot, HandoffError, PhysicalRange, boot_resources, reclaimed_initramfs,
+};

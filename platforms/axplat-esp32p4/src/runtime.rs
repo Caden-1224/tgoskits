@@ -170,6 +170,10 @@ impl ConsoleIf for ConsoleIfImpl {
         Err(ConsoleDeviceIdError::NotSpecified)
     }
 
+    fn early_serial_address() -> Option<ax_plat::console::SerialAddress> {
+        Some(ax_plat::console::SerialAddress::Mmio(crate::UART0))
+    }
+
     fn begin_runtime_handoff() -> ConsoleHandoffResult {
         // The polling console has no runtime ownership transaction; reject the
         // handoff so the runtime keeps the early console instead of assuming

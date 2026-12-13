@@ -23,15 +23,15 @@ use alloc::{
 use core::{
     ffi::{c_char, c_void},
     ptr,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
     time::Duration,
 };
 
 use ax_task::{
     runtime::task_runtime,
-    sched::{RtPriority, SchedulePolicy},
-    sync::{Mutex, Semaphore, WaitQueue, sleep},
-    thread::{ThreadBuilder, current::current_thread_id},
+    sched::{CpuId, CpuSet, RtPriority, SchedulePolicy},
+    sync::{Mutex, Semaphore, sleep},
+    thread::{TaskError, ThreadBuilder, current::current_thread_id},
 };
 
 /// One FreeRTOS tick in milliseconds.
@@ -44,14 +44,27 @@ pub const MAX_QUEUE_LENGTH: usize = 1024;
 pub const MAX_QUEUE_ITEM_SIZE: usize = 4096;
 /// Smallest task stack the shim allocates, in bytes.
 ///
-/// FreeRTOS stack depths are in 4-byte words, but the Rust task entry needs
-/// more than the upstream demo's 8 KiB request.
+/// Depths are requested in four-byte words, but the backing must also cover
+/// the Rust scheduler and trap frames through task exit. P4 measured writes
+/// 6608 bytes below the stack top; use the tested 8 KiB backing there.
+#[cfg(feature = "p4-stack-budget")]
+pub const MIN_TASK_STACK_BYTES: usize = 8 * 1024;
+#[cfg(not(feature = "p4-stack-budget"))]
 pub const MIN_TASK_STACK_BYTES: usize = 64 * 1024;
 /// Largest task stack accepted by the shim, in bytes.
 pub const MAX_TASK_STACK_BYTES: usize = 1024 * 1024;
 
 const PD_TRUE: i32 = 1;
 const PD_FALSE: i32 = 0;
+
+/// Pins subsequently created C tasks to one CPU.
+///
+/// This is a demo aid for keeping the UART ticker's core free of the endless
+/// blinky tasks; it is not part of the FreeRTOS API.
+#[unsafe(no_mangle)]
+pub extern "C" fn freertos_shim_set_default_cpu(cpu: u32) {
+    DEFAULT_CPU.store(cpu as usize, Ordering::Release);
+}
 const ERR_QUEUE_FULL: i32 = 0;
 const ERR_QUEUE_EMPTY: i32 = 0;
 const PORT_MAX_DELAY: u32 = u32::MAX;
@@ -71,7 +84,37 @@ pub struct TaskRecord {
     id: u64,
 }
 
+#[unsafe(link_section = ".data.freertos")]
 static TASKS: Mutex<Vec<Arc<TaskRecord>>> = Mutex::new(Vec::new());
+/// Optional CPU for tasks created after this call; `usize::MAX` means unpinned.
+#[unsafe(link_section = ".data.freertos")]
+static DEFAULT_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
+static TASK_CREATIONS: AtomicUsize = AtomicUsize::new(0);
+static TASK_SPAWN_FAILURES: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of tasks whose backing Rust thread was created successfully.
+pub fn task_creations() -> usize {
+    TASK_CREATIONS.load(Ordering::Acquire)
+}
+
+/// Number of valid task requests whose backing Rust thread failed to spawn.
+///
+/// The low 16 bits hold the count; the high 16 bits hold the last error code
+/// plus one. Packing keeps diagnostics in the existing static and avoids
+/// shifting the P4 linker's page-aligned heap boundary.
+pub fn task_spawn_failures() -> usize {
+    TASK_SPAWN_FAILURES.load(Ordering::Acquire) & 0xffff
+}
+
+/// Last spawn error discriminator (`0` when no error has been recorded).
+pub fn last_task_error() -> i32 {
+    let packed = TASK_SPAWN_FAILURES.load(Ordering::Acquire);
+    if packed >> 16 == 0 {
+        0
+    } else {
+        ((packed >> 16) as i32) - 16
+    }
+}
 
 /// A bounded, dynamically sized queue with byte-copy semantics.
 ///
@@ -198,28 +241,46 @@ pub unsafe extern "C" fn xTaskCreate(
         }
     };
 
-    let ready = Arc::new(AtomicBool::new(false));
-    let gate = Arc::new(WaitQueue::new());
-    let task_ready = Arc::clone(&ready);
-    let task_gate = Arc::clone(&gate);
     let parameters = pv_parameters as usize;
-    let spawned = ThreadBuilder::new(String::from(name.as_str()))
+    let mut builder = ThreadBuilder::new(String::from(name.as_str()))
         .stack_size(stack_bytes)
-        .policy(policy)
-        .spawn(move || {
-            task_gate.wait_until(|| task_ready.load(Ordering::Acquire));
+        .policy(policy);
+    let default_cpu = DEFAULT_CPU.load(Ordering::Acquire);
+    if default_cpu != usize::MAX {
+        let mut affinity = CpuSet::empty(2);
+        let _ = affinity.insert(CpuId::new(default_cpu as u32));
+        builder = builder.affinity(affinity);
+    }
+    let staged = builder
+        .prepare(move || {
             // SAFETY: the C entry point and parameter pointer are supplied by
             // the caller and remain valid for the task's lifetime.
             unsafe { entry(parameters as *mut c_void) };
-        });
-    let handle = match spawned {
-        Ok(handle) => handle,
-        Err(_) => return PD_FALSE,
+        })
+        .and_then(|prepared| prepared.stage());
+    let staged = match staged {
+        Ok(staged) => staged,
+        Err(error) => {
+            let code = match error {
+                TaskError::ThreadCapacity => -2,
+                TaskError::TimerCapacity => -3,
+                TaskError::NoRunnableThread => -4,
+                TaskError::InvalidRuntimeHandle => -5,
+                TaskError::NotInitialized => -6,
+                TaskError::UnsafeContext => -7,
+                TaskError::RuntimeFailure(status) => status as i32,
+                _ => -9,
+            };
+            let _ = TASK_SPAWN_FAILURES.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                Some(((old & 0xffff) + 1) | (((code + 16) as usize) << 16))
+            });
+            return PD_FALSE;
+        }
     };
-
+    // The task must see its identity and output handle on its first instruction.
     let record = Arc::new(TaskRecord {
         name: CString::new(name).unwrap_or_else(|_| CString::new("task").unwrap()),
-        id: handle.id().as_u64(),
+        id: staged.thread_handle().id().as_u64(),
     });
     let raw = Arc::as_ptr(&record) as *mut TaskRecord;
     TASKS.lock().push(record);
@@ -227,9 +288,8 @@ pub unsafe extern "C" fn xTaskCreate(
         // SAFETY: the caller supplied an output slot for the new handle.
         unsafe { ptr::write(px_created_task, raw) };
     }
-    ready.store(true, Ordering::Release);
-    gate.notify_all();
-    drop(handle);
+    TASK_CREATIONS.fetch_add(1, Ordering::AcqRel);
+    staged.activate().detach();
     PD_TRUE
 }
 
@@ -580,4 +640,30 @@ mod tests {
     }
 
     unsafe extern "C" fn dummy_task(_: *mut c_void) {}
+}
+
+/// Reports how many valid `xTaskCreate` calls succeeded.
+#[unsafe(no_mangle)]
+pub extern "C" fn freertos_shim_task_creations() -> u32 {
+    task_creations() as u32
+}
+
+/// Reports how many valid `xTaskCreate` calls failed to spawn.
+#[unsafe(no_mangle)]
+pub extern "C" fn freertos_shim_task_spawn_failures() -> u32 {
+    task_spawn_failures() as u32
+}
+
+/// Returns the last task-spawn error discriminator for board diagnosis.
+#[unsafe(no_mangle)]
+pub extern "C" fn freertos_shim_last_task_error() -> i32 {
+    last_task_error()
+}
+
+/// Drain exited tasks without treating a busy consumer as an empty queue.
+pub fn reap_exited(limit: usize) -> Result<Option<usize>, TaskError> {
+    match ax_task::runtime::reap_unreferenced_exited(limit) {
+        Err(TaskError::ThreadBusy) => Ok(None),
+        result => result.map(Some),
+    }
 }

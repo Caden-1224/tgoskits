@@ -20,9 +20,14 @@ FEATURES=freertos-demo timeout "${QEMU_TIMEOUT:-60}" \
     cargo xtask arceos qemu --package qemu-rv32-freertos \
         --preset qemu-riscv32 \
         --qemu-config apps/arceos/qemu-rv32-freertos/qemu-riscv32.toml | tee "$log"
+# QEMU's serial console emits CRLF; normalize before anchored checks.
+tr -d '\r' < "$log" > "$log.norm"
+mv "$log.norm" "$log"
 
 grep -q 'FREERTOS_BOUNDARY_OK' "$log"
 grep -q 'FREERTOS_MUTEX_OK count=100' "$log"
+grep -q 'FREERTOS_CONTEXT_OK' "$log"
+[[ $(grep -Ec '^FREERTOS_TASK name=Ctx[AB] core=[01] stack_budget=[0-9]+ stack_used_lower_bound=[0-9]+$' "$log") == 2 ]]
 grep -q 'Hello FreeRTOS!' "$log"
 grep -qE '0: Tx: Transfer[12]' "$log"
 grep -qE '0: Rx: Blink[12]' "$log"

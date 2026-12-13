@@ -7,8 +7,8 @@ triple=riscv32imac-unknown-none-elf
 features=p4-cumulative
 preset=(--preset qemu-riscv32)
 case "$#:${1:-}" in
-    0:|1:--smp) name+=-smp; target=(--smp 2) ;;
-    1:--single-core) target=() ;;
+    0:|1:--smp) name+=-smp; target=(--smp 2); features+=,p4-freertos ;;
+    1:--single-core) target=(); features+=,p4-freertos ;;
     1:--hard-float)
         name+=-smp-rv32f
         triple=riscv32imafc-unknown-none-elf

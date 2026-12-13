@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Check all cumulative stages in order from one ROM boot (no board writes).
 set -euo pipefail
-cd "$(dirname "$0")/../.."
 rv32f=0
 case "$#:${1:-}" in
     1:*) cpus=2 ;;
@@ -11,9 +10,13 @@ case "$#:${1:-}" in
     *) echo 'Usage: check-cumulative.sh [--smp | --single-core | --hard-float] SERIAL_LOG' >&2; exit 2 ;;
 esac
 log=$(realpath "$1")
+cd "$(dirname "$0")/../.."
 awk -v cpus="$cpus" -v rv32f="$rv32f" '
 BEGIN {
-    n = split("P4_CLIC_NESTED_START P4_CLIC_NESTED_OK P4_CUMULATIVE_START P4_SCHED_OK P4_TIMER_OK P4_RTOS_PRIMITIVES_OK FIXED_SCHED_OK RTOS_PERF_OK P4_WAKE_PROFILE_OK P4_MODEL_OK P4_UART_OK", stages)
+    sequence = "P4_CLIC_NESTED_START P4_CLIC_NESTED_OK P4_CUMULATIVE_START P4_SCHED_OK P4_TIMER_OK P4_RTOS_PRIMITIVES_OK FIXED_SCHED_OK RTOS_PERF_OK P4_WAKE_PROFILE_OK P4_MODEL_OK "
+    if (!rv32f) sequence = sequence "P4_FREERTOS_OK "
+    sequence = sequence "P4_UART_OK"
+    n = split(sequence, stages)
     for (i = 1; i <= n; i++) stage[stages[i]] = i
 }
 function numbers(first, last, i) {
@@ -98,6 +101,40 @@ function clic_histogram(line, min, max, sections, bounds, counts, n, i, sum, fir
     if ($1 == "P4_TIMER_CROSS_SKIPPED") {
         if (cpus != 1 || step != stage["P4_SCHED_OK"] || ++timer_skipped != 1 || NF != 2 || $2 != "cpus=1") bad = 1
     }
+    if ($1 == "P4_FREERTOS_START") {
+        if (rv32f || step != stage["P4_MODEL_OK"] || ++freertos_start != 1) bad = 1
+    }
+    if ($1 == "FREERTOS_HEAP") {
+        if (rv32f || !freertos_start || step != stage["P4_MODEL_OK"] || ++freertos_heap != 1 || NF != 3 || $2 !~ /^available_bytes=[0-9]+$/ || $3 !~ /^used_bytes=[0-9]+$/) bad = 1
+    }
+    if ($1 == "FREERTOS_BOUNDARY_OK") {
+        if (rv32f || !freertos_start || step != stage["P4_MODEL_OK"] || ++freertos_boundary != 1) bad = 1
+    }
+    if ($0 == "FREERTOS_MUTEX_OK count=100") {
+        if (rv32f || !freertos_start || step != stage["P4_MODEL_OK"] || ++freertos_mutex != 1) bad = 1
+    }
+    if ($1 == "FREERTOS_CONTEXT_OK") {
+        if (rv32f || !freertos_start || step != stage["P4_MODEL_OK"] || ++freertos_context != 1) bad = 1
+    }
+    if ($1 == "FREERTOS_TASK") {
+        if (rv32f || !freertos_start || step != stage["P4_MODEL_OK"] || NF != 5 || $2 !~ /^name=Ctx[AB]$/ || ++freertos_seen[$2] != 1 || $3 !~ /^core=[01]$/ || (cpus == 1 && $3 != "core=0") || $4 != "stack_budget=8192" || $5 !~ /^stack_used_lower_bound=[0-9]+$/ || substr($5, 24) + 0 >= 8192) bad = 1
+        freertos_tasks++
+    }
+    if ($0 ~ /^[01]: Tx: Transfer[12]$/) {
+        if (rv32f || !freertos_start || step != stage["P4_MODEL_OK"]) bad = 1
+        freertos_tx++
+    }
+    if ($0 ~ /^[01]: Rx: Blink[12]$/) {
+        if (rv32f || !freertos_start || step != stage["P4_MODEL_OK"]) bad = 1
+        freertos_rx++
+    }
+    if ($1 == "FREERTOS_TASKS") {
+        if (rv32f || !freertos_start || step != stage["P4_MODEL_OK"] || NF != 4 || $2 !~ /^created=[0-9]+$/ || $3 != "spawn_failed=0" || $4 != "last_error=0" || ++freertos_task_line != 1 || substr($2, 9) + 0 < 7) bad = 1
+    }
+    if ($1 == "P4_FREERTOS_OK") {
+        if (rv32f || freertos_boundary != 1 || freertos_mutex != 1 || freertos_context != 1 || freertos_tasks != 2 || freertos_task_line != 1 || freertos_heap != 1 || freertos_tx < 2 || freertos_rx < 2) bad = 1
+    }
+    if ($0 ~ /FREERTOS_[A-Z_]*FAIL/) bad = 1
     if ($1 == "P4_CLIC_NESTED_TRACE") {
         if (step != stage["P4_CLIC_NESTED_START"] || $3 != "sample=0" || !($2 == "mode=nested" && $4 == "low_exit_pending=0" && $5 == "before_unmask=1234" && $6 == "trace=1234" || $2 == "mode=masked" && $4 == "low_exit_pending=1" && $5 == "before_unmask=14" && $6 == "trace=1423")) bad = 1
         if (++clic_records != ($2 == "mode=nested" ? 1 : 3)) bad = 1
@@ -126,6 +163,7 @@ function clic_histogram(line, min, max, sections, bounds, counts, n, i, sum, fir
 END {
     split("fifo_yield_handoff deadline_to_resume queue_spsc frame_diff_160x120", expected)
     for (i in expected) if (metrics["metric=" expected[i]] != 1) bad = 1
+    if (!rv32f && (freertos_start != 1 || freertos_boundary != 1 || freertos_mutex != 1 || freertos_context != 1 || freertos_tasks != 2 || freertos_task_line != 1 || freertos_heap != 1 || freertos_tx < 2 || freertos_rx < 2)) bad = 1
     if (bad || boots != 1 || cpu_lines != 1 || step != n || clic_records != 4 || nohz != 1 || trace != 256 || control != 256 || profile != 256 || uart["mode=idle"] != 1 || uart["mode=requests"] != 1) {
         printf "Cumulative firmware incomplete: boots=%d stages=%d/%d cpus_expected=%d smp_records=%d pool_records=%d timer=%d/%d/%d/%d/%d/%d/%d clic_records=%d/4 nohz=%d samples=%d/%d/%d\n", boots, step, n, cpus, smp_records, pool_records, timer_oneshot, timer_periodic, timer_reset, timer_drop, timer_stop, timer_cross, timer_skipped, clic_records, nohz, trace, control, profile > "/dev/stderr"
         exit 1

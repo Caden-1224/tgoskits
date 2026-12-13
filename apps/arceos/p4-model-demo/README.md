@@ -59,7 +59,13 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 
 裸机 CLIC/固定 1 kHz ISR/定时器寄存器探针和 ESP-IDF 摄像头不能在此运行时原样运行，
 仍走独立配置。此镜像验证 ArceOS 的定时唤醒、节拍恢复和抢占，不用其 tick 计数代替裸机时序；
-累计时延样本也不替代 #41 的受控 A/B。FreeRTOS C ABI 尚未纳入。
+累计时延样本也不替代 #41 的受控 A/B。
+
+### FreeRTOS C ABI（#47）
+
+默认软浮点累计构建在 `P4_MODEL_OK` 与 UART 阶段之间启用 `p4-freertos`；普通 Rust 应用仍默认关闭 shim，硬浮点变体未启用该阶段。复用 #39 的未修改 `main_blinky.c`，另跑边界、mutex 计数 100、实际核 ID 和有限范围栈水位下界。独立 CPU0 可通过 `P4_PROBE=freertos scripts/p4/hello.sh {build|flash|monitor|check}` 开发（后三个命令指定 COM5）；这不替代完整双核累计签收。
+
+2026-12-13 实板验证：独立镜像、同一双核累计镜像连续五轮和显式单核累计镜像均通过。双核五轮共完成 1252 个 UART 边界请求，十个调度窗口均零超期。P4 C 任务使用至少 8192 B 的普通堆栈；C 入口报告的栈使用下界不包含完整退出路径。历史 `NoMemory` 和访问故障未在这五轮出现，不能据此判定两者同源。
 
 ## 构建与运行
 

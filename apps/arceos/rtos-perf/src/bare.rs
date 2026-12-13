@@ -1,6 +1,6 @@
 //! Same-CPU ArceOS measurements. UART output stays outside timed intervals.
 
-use core::{arch::asm, hint::black_box};
+use core::{arch::asm, cmp::Reverse, hint::black_box};
 
 #[cfg(feature = "fixed-sched-probe")]
 mod fixed_sched_probe;
@@ -8,6 +8,7 @@ mod fixed_sched_probe;
 mod wake_latency;
 
 use ax_std::{
+    collections::BinaryHeap,
     os::arceos::{
         api::time::ax_monotonic_time,
         modules::ax_runtime::{
@@ -25,7 +26,6 @@ use ax_std::{
     },
     thread::{self, SchedPolicy},
     time::Duration,
-    vec::Vec,
 };
 
 const STACK_SIZE: usize = 8 * 1024;
@@ -91,41 +91,51 @@ fn report_sorted(name: &str, unit: &str, samples: &mut [u32]) {
     println!("PERF metric={name} unit={unit} n={n} min={min} mean={mean} p99={p99} max={max}");
 }
 
-// Most handoffs fit in 16 bits; retain large samples exactly without putting
-// 40 KiB of samples in the same P4 heap as the runnable peer's stack.
-#[derive(Default)]
+// Nearest-rank p99 is the smallest of the largest 101 of 10,000 samples.
+// Reserve the entire tail before the peer starts, independent of cycle counts.
+const HANDOFF_COUNT: usize = HANDOFF_PAIRS * 2;
+const TAIL_LEN: usize = HANDOFF_COUNT - (HANDOFF_COUNT * 99).div_ceil(100) + 1;
+
 struct HandoffSamples {
-    short: Vec<u16>,
-    long: Vec<u32>,
+    tail: BinaryHeap<Reverse<u32>>,
+    count: usize,
+    sum: u64,
+    min: u32,
+    max: u32,
 }
 
 impl HandoffSamples {
-    fn push(&mut self, value: u32) {
-        if let Ok(value) = u16::try_from(value) {
-            self.short.push(value);
-        } else {
-            self.long.push(value);
+    fn new() -> Self {
+        Self {
+            tail: BinaryHeap::with_capacity(TAIL_LEN),
+            count: 0,
+            sum: 0,
+            min: u32::MAX,
+            max: 0,
         }
     }
 
-    fn report(&mut self) {
-        self.short.sort_unstable();
-        self.long.sort_unstable();
-        let at = |i: usize| {
-            if i < self.short.len() {
-                u32::from(self.short[i])
-            } else {
-                self.long[i - self.short.len()]
-            }
-        };
-        let n = self.short.len() + self.long.len();
-        assert_eq!(n, HANDOFF_PAIRS * 2);
-        let min = at(0);
-        let max = at(n - 1);
-        let p99 = at((n * 99).div_ceil(100) - 1);
-        let mean = (self.short.iter().map(|&v| u64::from(v)).sum::<u64>()
-            + self.long.iter().map(|&v| u64::from(v)).sum::<u64>())
-            / n as u64;
+    fn push(&mut self, value: u32) {
+        self.count += 1;
+        self.sum += u64::from(value);
+        self.min = self.min.min(value);
+        self.max = self.max.max(value);
+        if self.tail.len() < TAIL_LEN {
+            self.tail.push(Reverse(value));
+        } else if let Some(mut smallest) = self.tail.peek_mut()
+            && value > smallest.0
+        {
+            *smallest = Reverse(value);
+        }
+    }
+
+    fn report(&self) {
+        let n = self.count;
+        assert_eq!(n, HANDOFF_COUNT);
+        let min = self.min;
+        let max = self.max;
+        let p99 = self.tail.peek().expect("complete handoff sample set").0;
+        let mean = self.sum / n as u64;
         assert!(max > 0, "measurement clock must advance");
         println!(
             "PERF metric=fifo_yield_handoff unit=mcycle n={n} min={min} mean={mean} p99={p99} \
@@ -138,10 +148,7 @@ fn measure_fifo_yield_handoff() {
     // One word for the outgoing cycle stamp, one counter to reject a no-op yield.
     let state = Arc::new((AtomicU32::new(0), AtomicUsize::new(0)));
     let peer_state = state.clone();
-    let samples = Arc::new(Mutex::new(HandoffSamples {
-        short: Vec::with_capacity(HANDOFF_PAIRS * 2),
-        long: Vec::new(),
-    }));
+    let samples = Arc::new(Mutex::new(HandoffSamples::new()));
     let peer_samples = samples.clone();
     let peer = spawn_fifo(10, move || {
         for pair in 0..HANDOFF_PAIRS + WARMUP_PAIRS {

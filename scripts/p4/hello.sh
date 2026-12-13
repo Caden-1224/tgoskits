@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Build a standalone HP CPU0 probe; only `flash` writes to the board.
 set -euo pipefail
+mode=${1:-}
+port=${2:-}
+if [[ $mode == check-log && -n $port && $port != /* ]]; then port=$PWD/$port; fi
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 platform=platforms/axplat-esp32p4
 espflash=${ESPFLASH:-espflash}
 triplet=riscv32imafc-unknown-none-elf
 triplet_base=riscv32imac-unknown-none-elf
-mode=${1:-}
-port=${2:-}
 probe=${P4_PROBE:-hello}
 nohz_probe=${RV32_NOHZ_PROBE:-0}
 features=${FEATURES:-}
@@ -25,11 +26,15 @@ case $probe in
     irq-latency) expected=P4_IRQ_LATENCY_OK; start=P4_IRQ_LATENCY_START ;;
     rtos-perf) expected='RTOS_PERF_OK env=p4'; start='RTOS_PERF_START env=p4' ;;
     model) expected=P4_MODEL_OK; start=P4_MODEL_START ;;
-    *) fail 'P4_PROBE must be hello, clic, clic-nested, tick, sched, timer, irq-latency, rtos-perf or model' ;;
+    freertos) expected=P4_FREERTOS_OK; start=P4_FREERTOS_START ;;
+    *) fail 'P4_PROBE must be hello, clic, clic-nested, tick, sched, timer, irq-latency, rtos-perf, model or freertos' ;;
 esac
 example="p4-$probe"
 if [[ $probe == timer && ,${features}, != *,esp32p4,* ]]; then
     features="${features:+$features,}esp32p4"
+fi
+if [[ $probe == freertos && ,${features}, != *,p4-freertos,* ]]; then
+    features="${features:+$features,}p4-freertos"
 fi
 case $nohz_probe in
     0) ;;
@@ -59,11 +64,12 @@ flash_path() {
 }
 
 build_direct() {
-    if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == model ]]; then
+    if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == model || $probe == freertos ]]; then
         local target_dir="$PWD/target/p4/arceos" package=qemu-rv32-sched
         if [[ $probe == timer ]]; then package=qemu-rv32-timer; fi
         if [[ $probe == rtos-perf ]]; then package=rtos-perf; fi
         if [[ $probe == model ]]; then package=p4-model-demo; fi
+        if [[ $probe == freertos ]]; then package=qemu-rv32-freertos; fi
         mkdir -p "$target_dir"
         local -a smp_args=()
         [[ ,${features}, == *,smp,* ]] && smp_args=(--smp 2)
@@ -114,7 +120,7 @@ build_direct() {
 }
 
 build_idf() {
-    [[ $probe != sched && $probe != timer && $probe != rtos-perf && $probe != model && $probe != clic-nested ]] || fail 'This probe requires ROM direct boot'
+    [[ $probe != sched && $probe != timer && $probe != rtos-perf && $probe != model && $probe != freertos && $probe != clic-nested ]] || fail 'This probe requires ROM direct boot'
     build "$1"
     image="${map%.map}-idf.bin"
     "$espflash" save-image --chip esp32p4 --flash-size "$2" --min-chip-rev "$3" \
@@ -151,7 +157,7 @@ case $mode in
         esac
         print_image
         flash_baud=115200
-        if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == model ]]; then flash_baud=460800; fi
+        if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == model || $probe == freertos ]]; then flash_baud=460800; fi
         "$espflash" write-bin --chip esp32p4 --port "$port" --baud "$flash_baud" \
             --non-interactive --skip-update-check 0x0 "$(flash_path "$image")"
         ;;
@@ -163,7 +169,7 @@ case $mode in
         ;;
     check|check-log)
         [[ -n $port && ( -z ${3:-} || $3 == --idf ) ]] || fail 'Usage: hello.sh {check PORT|check-log FILE} [--idf]'
-        [[ ${3:-} != --idf || ( $probe != sched && $probe != timer && $probe != rtos-perf && $probe != model && $probe != clic-nested ) ]] || fail 'This probe requires ROM direct boot'
+        [[ ${3:-} != --idf || ( $probe != sched && $probe != timer && $probe != rtos-perf && $probe != model && $probe != freertos && $probe != clic-nested ) ]] || fail 'This probe requires ROM direct boot'
         if [[ $mode == check ]]; then
             log=$(mktemp)
             trap 'rm -f -- "$log"' EXIT
@@ -173,6 +179,7 @@ case $mode in
             if [[ $probe == timer ]]; then seconds=180; fi
             if [[ $probe == rtos-perf ]]; then seconds=75; fi
             if [[ $probe == model ]]; then seconds=30; fi
+            if [[ $probe == freertos ]]; then seconds=180; fi
             timeout --kill-after=5s -s INT "$seconds" "$espflash" monitor --chip esp32p4 --port "$port" \
                 --monitor-baud 115200 --non-interactive --no-addresses --skip-update-check \
                 >"$log" || status=$?
@@ -202,6 +209,27 @@ case $mode in
         if [[ $probe == rtos-perf ]]; then
             grep -Fxq 'platform = esp32p4' <<< "$output" &&
                 ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Invalid P4 benchmark boot'
+        fi
+        if [[ $probe == freertos ]]; then
+            [[ $(grep -Fxc 'FREERTOS_BOUNDARY_OK' <<< "$output") == 1 ]] || fail 'Missing FreeRTOS boundary success'
+            [[ $(grep -Fxc 'FREERTOS_MUTEX_OK count=100' <<< "$output") == 1 ]] || fail 'Missing FreeRTOS mutex count'
+            [[ $(grep -Fxc 'FREERTOS_CONTEXT_OK' <<< "$output") == 1 ]] || fail 'Missing FreeRTOS context probe'
+            awk '
+                /^smp = / { if (++headers != 1 || $0 !~ /^smp = [12]$/) bad = 1; cpus = $3 }
+                $1 == "FREERTOS_TASK" {
+                    if ($0 !~ /^FREERTOS_TASK name=Ctx[AB] core=[01] stack_budget=8192 stack_used_lower_bound=[0-9]+$/ ||
+                        ++seen[$2] != 1 || (cpus == 1 && $3 != "core=0") || substr($5, 24) + 0 >= 8192) bad = 1
+                }
+                $1 == "FREERTOS_TASKS" {
+                    if (++results != 1 || $0 !~ /^FREERTOS_TASKS created=[0-9]+ spawn_failed=0 last_error=0$/ ||
+                        substr($2, 9) + 0 < 7) bad = 1
+                }
+                END { exit (bad || headers != 1 || seen["name=CtxA"] != 1 || seen["name=CtxB"] != 1 || results != 1) }
+            ' <<< "$output" || fail 'Invalid FreeRTOS task, core, stack or creation report'
+            [[ $(grep -Ec '^[01]: Tx: Transfer[12]$' <<< "$output") -ge 2 ]] || fail 'Missing blinky queue sends'
+            [[ $(grep -Ec '^[01]: Rx: Blink[12]$' <<< "$output") -ge 2 ]] || fail 'Missing blinky queue receives'
+            ! grep -Eq 'FREERTOS_[A-Z_]*FAIL' <<< "$output" || fail 'FreeRTOS probe failure reported'
+            ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Expected ROM direct boot for freertos probe'
         fi
         if [[ $probe == model ]]; then
             grep -Fxq 'WAKE_SAMPLES target=100 wake_warmup=5 timed_runs=100 inference_warmup=8' <<< "$output" ||

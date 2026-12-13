@@ -180,6 +180,10 @@ fn allocate_heap_stack(request: StackRequest) -> Result<StackHandle, RuntimeStat
     super::allocation::allocation_point()?;
     let pointer = allocate_stack_bytes(layout)?;
     let base = pointer.as_ptr() as usize;
+    if option_env!("P4_STACK_DIAG") == Some("1") {
+        // SAFETY: this newly allocated stack is not yet owned by a context.
+        unsafe { pointer.as_ptr().write_bytes(0xa5, layout.size()) };
+    }
     let Some(usable_top) = base.checked_add(request.usable_size) else {
         release_stack_bytes(pointer, layout);
         return Err(RuntimeStatus::InvalidArgument);
@@ -316,6 +320,13 @@ pub(super) fn deallocate_runtime_stack(handle: StackHandle) -> RuntimeStatus {
 fn release_runtime_stack(stack: RuntimeStack) {
     match stack.backing {
         StackBacking::Heap { pointer, layout } => {
+            if option_env!("P4_STACK_DIAG") == Some("1") {
+                // SAFETY: allocation initialized this stack and the scheduler
+                // has relinquished execution before transferring it here.
+                let bytes = unsafe { core::slice::from_raw_parts(pointer.as_ptr(), layout.size()) };
+                let untouched = bytes.iter().take_while(|&&byte| byte == 0xa5).count();
+                warn!("[DEBUG-47-stack] base={:#x} total={} untouched={}", pointer.addr(), layout.size(), untouched);
+            }
             release_stack_bytes(pointer, layout);
         }
         #[cfg(feature = "paging")]

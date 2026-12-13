@@ -6,7 +6,7 @@ use ax_std::os::arceos::api::modules::ax_hal::console;
 
 use super::{
     AtomicBool, AtomicUsize, Duration, MAX_CLASS_CODE, MAX_WAKE_LATENCY_US, MODEL_PRIORITY, Model,
-    Ordering, SCHED_SNAPSHOT, SchedPolicy, TICK_PERIOD_MS, TICKER_PRIORITY, TICKER_STACK_SIZE,
+    Ordering, SCHED_SNAPSHOT, SchedPolicy, TICK_PERIOD_MS, TICKER_PRIORITY, UART_TICKER_STACK_SIZE,
     WAKE_SAMPLES, WAKE_WARMUP, WorkBuffer, ax_monotonic_time, infer,
     line::{Command, LINE_LIMIT, Line},
     println, spawn_model_task, thread,
@@ -19,6 +19,7 @@ const RX_POLL_MS: u64 = if cfg!(feature = "p4-cumulative") {
     5
 };
 static RECEIVED_INPUT: AtomicBool = AtomicBool::new(false);
+static TICKER_STARTED: AtomicBool = AtomicBool::new(false);
 static IN_PROBE: AtomicBool = AtomicBool::new(false);
 static IN_INFERENCE: AtomicBool = AtomicBool::new(false);
 static IDLE: WakeWindow = WakeWindow::new();
@@ -92,6 +93,15 @@ fn ticker() {
     }
 }
 
+/// Starts the wake ticker once, after the READY handshake.
+pub(super) fn start_ticker() {
+    if TICKER_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = spawn_model_task("uart-ticker", UART_TICKER_STACK_SIZE, TICKER_PRIORITY, ticker);
+    core::mem::forget(handle);
+}
+
 pub(super) fn serve(model: &Model, buffer: &mut WorkBuffer) -> ! {
     thread::set_current_policy(SchedPolicy::Fifo {
         priority: MODEL_PRIORITY,
@@ -102,7 +112,7 @@ pub(super) fn serve(model: &Model, buffer: &mut WorkBuffer) -> ! {
     // The terminal must wait for READY; do not treat boot-time bytes as a request.
     let _ = console::read_bytes(&mut rx);
     println!("P4_UART_READY line_limit={LINE_LIMIT} eol=LF_or_CRLF");
-    let _ticker = spawn_model_task("uart-ticker", TICKER_STACK_SIZE, TICKER_PRIORITY, ticker);
+    start_ticker();
 
     let mut idle_reported = false;
     let mut request_reported = false;

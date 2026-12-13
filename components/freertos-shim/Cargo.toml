@@ -8,6 +8,9 @@ description = "Minimal FreeRTOS C ABI over ArceOS Rust task primitives"
 [features]
 default = []
 host-test = ["ax-task/host-test"]
+# ESP32-P4 has ~120 KiB of heap for the cumulative image; keep the Rust
+# task entry overhead inside a budget that permits the demo's live tasks.
+p4-stack-budget = []
 
 [dependencies]
 ax-task = { workspace = true }

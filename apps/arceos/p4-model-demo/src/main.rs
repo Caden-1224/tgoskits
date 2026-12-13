@@ -7,12 +7,17 @@
 mod line;
 #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
 mod primitives;
+#[cfg(feature = "p4-freertos")]
+use freertos_shim as _;
+
 #[cfg(all(target_arch = "riscv32", feature = "smp"))]
 mod smp_probe;
 #[cfg(all(target_arch = "riscv32", feature = "smp"))]
 mod static_pool_probe;
 #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
 mod timer_probe;
+#[cfg(all(target_arch = "riscv32", feature = "p4-freertos"))]
+mod freertos_probe;
 #[cfg(feature = "esp32p4")]
 mod uart;
 
@@ -47,7 +52,16 @@ const MAIN_PRIORITY: u8 = if cfg!(feature = "p4-cumulative") {
     99
 };
 const WORKER_STACK_SIZE: usize = 8 * 1024;
+// The model-stage ticker keeps the #46 8 KiB budget. The post-model UART
+// ticker only samples a deadline and can use 6 KiB when FreeRTOS leaves two
+// C tasks resident; its stack lower bound is not reported on hardware.
 const TICKER_STACK_SIZE: usize = 8 * 1024;
+#[allow(dead_code)]
+const UART_TICKER_STACK_SIZE: usize = if cfg!(feature = "p4-freertos") {
+    6 * 1024
+} else {
+    TICKER_STACK_SIZE
+};
 
 /// Predefined periodic wake interval and acceptance threshold (ticket 30).
 const TICK_PERIOD_MS: u64 = 10;
@@ -1030,6 +1044,9 @@ pub extern "C" fn main() {
             shared.busy_error.load(Ordering::Acquire)
         );
     }
+
+    #[cfg(all(target_arch = "riscv32", feature = "p4-freertos"))]
+    freertos_probe::run();
 
     #[cfg(feature = "esp32p4")]
     {

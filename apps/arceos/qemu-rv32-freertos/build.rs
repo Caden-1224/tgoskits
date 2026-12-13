@@ -50,6 +50,10 @@ fn main() {
         return;
     }
     let target = env::var("TARGET").expect("TARGET");
+    if !target.starts_with("riscv32") {
+        // Host clippy/check activates features but has no C ABI symbols to link.
+        return;
+    }
     assert_eq!(
         target, "riscv32imac-unknown-none-elf",
         "freertos-demo is only supported on riscv32imac-unknown-none-elf"
@@ -64,10 +68,16 @@ fn main() {
     let shim_include = repo.join("components/freertos-shim/include");
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let compiler = find_compiler();
+    let p4 = env::var_os("CARGO_FEATURE_P4_FREERTOS").is_some();
+    let support = if p4 {
+        repo.join("components/freertos-shim/port/p4/freertos_support.c")
+    } else {
+        manifest.join("c/freertos_support.c")
+    };
 
     let sources = [
         manifest.join("demo/main_blinky.c"),
-        manifest.join("c/freertos_support.c"),
+        support,
         manifest.join("c/freertos_probe.c"),
     ];
     for source in &sources {

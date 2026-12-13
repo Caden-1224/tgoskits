@@ -7,8 +7,12 @@ publish = false
 [features]
 default = ["arceos-bare"]
 arceos-bare = ["dep:ax-std", "ax-std/arceos-bare"]
+esp32p4 = ["arceos-bare", "ax-std/esp32p4"]
 freertos-demo = ["arceos-bare", "dep:freertos-shim"]
+p4-stack-budget = ["arceos-bare", "freertos-shim/p4-stack-budget"]
+p4-freertos = ["esp32p4", "freertos-demo", "freertos-shim/p4-stack-budget"]
 
 [dependencies]
+ax-alloc = { workspace = true }
 ax-std = { workspace = true, optional = true, default-features = false }
 freertos-shim = { path = "../../../components/freertos-shim", optional = true }

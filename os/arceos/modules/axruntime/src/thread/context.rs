@@ -28,6 +28,31 @@ use super::{
     runtime_status_error, with_current_cpu_pin,
 };
 
+/// Returns the current thread's ordinary heap stack, excluding boot and static stacks.
+pub fn current_heap_stack_range() -> Option<Range<usize>> {
+    let enabled = ax_cpu::interrupt::irqs_enabled();
+    ax_cpu::interrupt::disable_irqs();
+    // SAFETY: local IRQ exclusion pins the current context. Its stack stays
+    // live while running; only the address range escapes this callback.
+    let range = unsafe {
+        with_current_cpu_pin(|pin| {
+            let handle = current_runtime_context(pin).ok()?.stack.into_raw();
+            let stack = ptr::with_exposed_provenance::<RuntimeStack>(handle).as_ref()?;
+            match &stack.backing {
+                super::resources::StackBacking::Heap { pointer, .. } => {
+                    Some(pointer.addr().get()..stack.usable_top)
+                }
+                #[cfg(feature = "paging")]
+                super::resources::StackBacking::VirtualPages { .. } => None,
+            }
+        })
+    };
+    if enabled {
+        ax_cpu::interrupt::enable_irqs();
+    }
+    range
+}
+
 /// Owned diagnostic for a fault in the current task's unmapped stack guard.
 pub struct StackGuardPageFault {
     address: ax_memory_addr::VirtAddr,

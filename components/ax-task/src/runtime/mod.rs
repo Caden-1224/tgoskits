@@ -73,6 +73,17 @@ pub(crate) fn enter_irq_guard(source: IrqGuardSource) -> IrqGuardToken {
 
 pub use crate::sched::system::TaskSystem;
 
+/// Synchronously drains exited threads that have no external handle left.
+///
+/// The background task-work service normally performs this reclamation, but a
+/// caller that is about to reuse a scarce resource (for example a C ABI demo
+/// creating another task) can drain the same queue in task context. Returns
+/// the number of records reaped by this pass; `ThreadBusy` means the service
+/// currently owns the queue and the caller should retry.
+pub fn reap_unreferenced_exited(limit: usize) -> Result<usize, crate::thread::TaskError> {
+    context::runtime_task_system()?.reap_unreferenced_exited(limit)
+}
+
 pub mod cpu;
 
 pub mod resource;

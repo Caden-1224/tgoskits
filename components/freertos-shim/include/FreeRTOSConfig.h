@@ -6,7 +6,9 @@
 #define portTICK_PERIOD_MS 1
 
 #define configMAX_PRIORITIES 8
+#ifndef configMINIMAL_STACK_SIZE
 #define configMINIMAL_STACK_SIZE 1024
+#endif
 #define configTOTAL_HEAP_SIZE ( 64 * 1024 )
 
 #define configUSE_PREEMPTION 1

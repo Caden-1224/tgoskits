@@ -1,0 +1,174 @@
+//! ArceOS P4 cumulative checks and UART console.
+
+#![no_std]
+#![no_main]
+
+// Keep the cumulative acceptance records in the default image.
+#[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
+macro_rules! boot_detail {
+    ($($arg:tt)*) => {
+        if !cfg!(feature = "p4-quiet-demo") {
+            ax_std::println!($($arg)*);
+        }
+    };
+}
+
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "p4-cumulative",
+    not(feature = "smp"),
+    not(feature = "p4-fast-demo")
+))]
+mod deadline;
+#[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
+#[cfg_attr(feature = "p4-fast-demo", allow(dead_code))]
+mod demo;
+#[cfg(feature = "esp32p4")]
+mod line;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "p4-cumulative",
+    not(feature = "p4-fast-demo")
+))]
+mod primitives;
+#[cfg(feature = "p4-freertos")]
+use freertos_shim as _;
+
+#[cfg(all(target_arch = "riscv32", feature = "p4-freertos"))]
+#[cfg_attr(feature = "p4-fast-demo", allow(dead_code))]
+mod freertos_probe;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "smp",
+    not(feature = "p4-fast-demo")
+))]
+mod smp_probe;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "smp",
+    not(feature = "p4-fast-demo")
+))]
+mod static_pool_probe;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "p4-cumulative",
+    not(feature = "p4-fast-demo")
+))]
+mod timer_probe;
+#[cfg(feature = "esp32p4")]
+mod uart;
+
+use ax_std::println;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "p4-cumulative",
+    not(feature = "p4-fast-demo")
+))]
+use ax_std::{
+    thread::{self, SchedPolicy},
+    time::Duration,
+};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn main() {
+    if cfg!(feature = "p4-fast-demo") {
+        println!("Firmware: P4 interactive fast demo (#49)");
+        println!("ESP32-P4: console starting; cumulative checks skipped.");
+    } else if cfg!(feature = "p4-quiet-demo") {
+        println!("Firmware: P4 RTOS / FreeRTOS C ABI Demo (#47)");
+        println!("ESP32-P4: running boot checks. Please wait.");
+    }
+    #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
+    {
+        let at_ns = axplat_esp32p4::boot_probe::boot_elapsed_ns();
+        let early_ns = axplat_esp32p4::boot_probe::boot_init_early_ns().unwrap_or(0);
+        let later_ns = axplat_esp32p4::boot_probe::boot_init_later_ns().unwrap_or(0);
+        println!(
+            "P4_BOOT_PHASE phase=app_main at_ns={at_ns} platform_init_ns={later_ns} \
+             init_early_ns={early_ns} init_later_ns={later_ns}"
+        );
+    }
+    #[cfg(all(target_arch = "riscv32", feature = "p4-quiet-demo"))]
+    let checks_ran;
+    #[cfg(all(target_arch = "riscv32", feature = "p4-quiet-demo"))]
+    let freertos_ok: Option<bool>;
+    #[cfg(all(
+        target_arch = "riscv32",
+        feature = "p4-quiet-demo",
+        feature = "p4-fast-demo"
+    ))]
+    {
+        checks_ran = false;
+        freertos_ok = None;
+    }
+    #[cfg(all(
+        target_arch = "riscv32",
+        feature = "p4-cumulative",
+        not(feature = "p4-fast-demo")
+    ))]
+    {
+        let self_start_ns = axplat_esp32p4::boot_probe::boot_elapsed_ns();
+        boot_detail!("P4_CUMULATIVE_START");
+        #[cfg(feature = "smp")]
+        {
+            smp_probe::run();
+            thread::sleep(Duration::from_millis(200));
+            static_pool_probe::run();
+        }
+        qemu_rv32_sched::run();
+        #[cfg(not(feature = "smp"))]
+        {
+            thread::sleep(Duration::from_millis(200));
+            deadline::run();
+            thread::sleep(Duration::from_millis(200));
+        }
+        timer_probe::run();
+        primitives::run();
+        // Joined tasks can still have stacks queued for deferred reclamation.
+        thread::sleep(Duration::from_millis(200));
+        if cfg!(feature = "p4-quiet-demo") {
+            println!("Running timing and latency checks. Serial commands are not ready yet.");
+        }
+        rtos_perf::run();
+        thread::sleep(Duration::from_millis(200));
+        thread::set_current_policy(SchedPolicy::Fifo { priority: 32 })
+            .expect("set main FIFO policy");
+        #[cfg(feature = "p4-quiet-demo")]
+        {
+            checks_ran = true;
+        }
+        #[cfg(feature = "p4-freertos")]
+        let freertos_result = Some(freertos_probe::run());
+        #[cfg(not(feature = "p4-freertos"))]
+        let freertos_result: Option<bool> = None;
+        #[cfg(feature = "p4-quiet-demo")]
+        {
+            freertos_ok = freertos_result;
+        }
+        let self_end_ns = axplat_esp32p4::boot_probe::boot_elapsed_ns();
+        println!(
+            "P4_BOOT_PHASE phase=self_check start_ns={self_start_ns} end_ns={self_end_ns} \
+             result=ran freertos={}",
+            match freertos_result {
+                Some(true) => "pass",
+                Some(false) => "fail",
+                None => "not_run",
+            }
+        );
+    }
+    #[cfg(all(
+        target_arch = "riscv32",
+        feature = "p4-freertos",
+        feature = "p4-fast-demo"
+    ))]
+    {
+        println!("P4_BOOT_PHASE phase=self_check result=skipped");
+        freertos_probe::run_blinky_only();
+    }
+    #[cfg(all(target_arch = "riscv32", feature = "p4-quiet-demo"))]
+    demo::set_boot_result(checks_ran, freertos_ok);
+    #[cfg(feature = "esp32p4")]
+    uart::serve();
+    #[cfg(not(feature = "esp32p4"))]
+    println!("UART console requires esp32p4");
+}

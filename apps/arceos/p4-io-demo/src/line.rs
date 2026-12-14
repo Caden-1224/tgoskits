@@ -1,0 +1,155 @@
+//! Bounded UTF-8 line protocol. A completed command borrows the line until consumed.
+
+pub(crate) const LINE_LIMIT: usize = 128;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Command<'a> {
+    Help,
+    #[cfg(feature = "p4-quiet-demo")]
+    Demo(&'a str),
+    #[cfg(feature = "p4-quiet-demo")]
+    Watch(u8),
+    #[cfg(feature = "p4-quiet-demo")]
+    Alarm(u8),
+    Echo(&'a str),
+    Error(&'static str),
+}
+
+pub(crate) struct Line {
+    bytes: [u8; LINE_LIMIT],
+    len: usize,
+    pending_cr: bool,
+    overlong: bool,
+}
+
+impl Line {
+    pub(crate) const fn new() -> Self {
+        Self {
+            bytes: [0; LINE_LIMIT],
+            len: 0,
+            pending_cr: false,
+            overlong: false,
+        }
+    }
+
+    pub(crate) fn push(&mut self, byte: u8) -> Option<Command<'_>> {
+        if byte == b'\n' {
+            self.pending_cr = false;
+            let len = core::mem::take(&mut self.len);
+            return Some(if core::mem::take(&mut self.overlong) {
+                Command::Error("LINE_TOO_LONG")
+            } else {
+                parse(&self.bytes[..len])
+            });
+        }
+
+        // Hold a trailing CR out of the buffer until we know whether it is part of CRLF.
+        if self.pending_cr {
+            self.append(b'\r');
+        }
+        self.pending_cr = byte == b'\r';
+        if !self.pending_cr {
+            self.append(byte);
+        }
+        None
+    }
+
+    fn append(&mut self, byte: u8) {
+        if self.len == self.bytes.len() {
+            self.overlong = true;
+        } else {
+            self.bytes[self.len] = byte;
+            self.len += 1;
+        }
+    }
+}
+
+fn parse(bytes: &[u8]) -> Command<'_> {
+    let Ok(line) = core::str::from_utf8(bytes) else {
+        return Command::Error("INVALID_UTF8");
+    };
+    let line = line.trim();
+    let (verb, arg) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    match (verb, arg.trim()) {
+        ("", _) => Command::Error("EMPTY_COMMAND"),
+        ("help", "") => Command::Help,
+        ("help", _) => Command::Error("UNEXPECTED_ARGUMENT"),
+        #[cfg(feature = "p4-quiet-demo")]
+        (verb @ ("status" | "freertos" | "timing" | "timer" | "wake" | "stop"), "") => {
+            Command::Demo(verb)
+        }
+        #[cfg(feature = "p4-quiet-demo")]
+        ("watch", "") => Command::Watch(5),
+        #[cfg(feature = "p4-quiet-demo")]
+        ("watch", arg) => match arg.parse() {
+            Ok(n @ 1..=10) => Command::Watch(n),
+            _ => Command::Error("USE watch 1..10"),
+        },
+        #[cfg(feature = "p4-quiet-demo")]
+        ("timer", arg) => match arg.parse() {
+            Ok(n @ 1..=60) => Command::Alarm(n),
+            _ => Command::Error("USE timer 1..60"),
+        },
+        ("echo", "") => Command::Error("EMPTY_ECHO"),
+        ("echo", text) => Command::Echo(text),
+        _ => Command::Error("UNKNOWN_COMMAND"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_utf8_and_exact_limit_exclude_crlf() {
+        let mut line = Line::new();
+        let mut input = [b'a'; LINE_LIMIT];
+        input[..5].copy_from_slice(b"echo ");
+        input[LINE_LIMIT - 4..].copy_from_slice("醒!".as_bytes());
+        for byte in input.into_iter().chain([b'\r']) {
+            assert_eq!(line.push(byte), None);
+        }
+        let text = core::str::from_utf8(&input[5..]).unwrap();
+        assert_eq!(line.push(b'\n'), Some(Command::Echo(text)));
+    }
+
+    #[cfg(feature = "p4-quiet-demo")]
+    #[test]
+    fn demo_command_requires_a_whole_line_without_arguments() {
+        let mut line = Line::new();
+        for &byte in b"freertos\r" {
+            assert_eq!(line.push(byte), None);
+        }
+        assert_eq!(line.push(b'\n'), Some(Command::Demo("freertos")));
+        assert_eq!(parse(b"freertos extra"), Command::Error("UNKNOWN_COMMAND"));
+        assert_eq!(parse(b"watch"), Command::Watch(5));
+        assert_eq!(parse(b"watch 10"), Command::Watch(10));
+        assert_eq!(parse(b"timer"), Command::Demo("timer"));
+        assert_eq!(parse(b"timer 3"), Command::Alarm(3));
+        assert_eq!(parse(b"stop"), Command::Demo("stop"));
+        for invalid in ["watch 0", "watch 11", "timer 61", "timer -1", "timer 3 x"] {
+            assert!(matches!(parse(invalid.as_bytes()), Command::Error(_)));
+        }
+    }
+
+    #[test]
+    fn bad_lines_recover_at_next_newline() {
+        let mut line = Line::new();
+        for (input, reason) in [
+            (&[b'x'; LINE_LIMIT + 1][..], "LINE_TOO_LONG"),
+            (&b"echo \xff"[..], "INVALID_UTF8"),
+            (&b"echo   "[..], "EMPTY_ECHO"),
+            (&b""[..], "EMPTY_COMMAND"),
+            (&b"other"[..], "UNKNOWN_COMMAND"),
+        ] {
+            for &byte in input {
+                assert_eq!(line.push(byte), None);
+            }
+            assert_eq!(line.push(b'\n'), Some(Command::Error(reason)));
+            for byte in b"help" {
+                assert_eq!(line.push(*byte), None);
+            }
+            assert_eq!(line.push(b'\n'), Some(Command::Help));
+        }
+    }
+}

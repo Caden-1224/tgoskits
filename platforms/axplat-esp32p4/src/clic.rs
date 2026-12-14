@@ -359,6 +359,7 @@ pub(crate) fn setup_timer_route() {
     pulse_reset(HP_CLKRST + 0xc4, 1 << 5);
 
     write_reg(TIMER_CONF, RUN_UNIT0);
+    crate::boot_probe::mark_start(counter());
     write_reg(INT_ENA, 0);
     write_reg(INT_CLR, TARGET0);
     write_reg(TIMER_ROUTE, TIMER_IRQ as u32);

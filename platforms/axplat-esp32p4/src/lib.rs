@@ -18,6 +18,7 @@ core::arch::global_asm!(include_str!("boot.S"));
 #[cfg(feature = "arceos")]
 #[path = "../../rv32-m-atomic.rs"]
 mod atomic;
+pub mod boot_probe;
 #[cfg(feature = "arceos")]
 mod kernel_boot;
 #[cfg(feature = "arceos")]

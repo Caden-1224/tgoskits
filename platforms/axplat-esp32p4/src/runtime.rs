@@ -53,9 +53,12 @@ impl InitIf for InitIfImpl {
         #[cfg(feature = "smp")]
         smp::init_local_msip();
         init_scheduler_clock(cpu_id);
+        crate::boot_probe::mark_init_early_end();
     }
 
-    fn init_later(_cpu_id: usize, _arg: usize) {}
+    fn init_later(_cpu_id: usize, _arg: usize) {
+        crate::boot_probe::mark_init_later_end();
+    }
 
     #[cfg(feature = "smp")]
     fn init_early_secondary(cpu_id: usize) {

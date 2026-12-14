@@ -8,7 +8,7 @@ P4 交付镜像必须累计：每张新增 P4 功能的票都从上一版已验�
 
 裸机 bring-up、隔离 A/B 和故障定位仍可以构建独立探针。不同构建配置（如软硬浮点、裸机/ArceOS）分开验收时，记录具体冲突、覆盖范围和实板记录。P4 ArceOS 累计镜像默认双核；单核保留显式回归入口。裸机探针和 QEMU RV32 的默认配置不变。
 
-构建与串口检查见[累计镜像使用说明](../../apps/arceos/p4-model-demo/README.md#p4-累计验收镜像)。
+构建与串口检查见[累计镜像使用说明](../../apps/arceos/p4-io-demo/README.md#p4-累计验收镜像)。
 
 ## 构建、烧录、监控
 
@@ -28,6 +28,16 @@ scripts/p4/hello.sh monitor COM5
 - `scripts/p4/hello.sh build idf-v3` 和 `scripts/p4/hello.sh build idf-legacy` 可分别生成两种 16 MB 回退镜像。产物在 `target/p4/v3/` 和 `target/p4/legacy/`。
 
 复测时重新运行 `monitor` 触发复位，确认单次 `P4_HELLO_OK`、无看门狗重启。检查直启路径时，还应确认串口无 ESP-IDF 二级 bootloader 日志。ROM 优先尝试 Flash `0x2000` 的普通启动头，因此直启镜像覆盖该头所在扇区；否则从 ESP-IDF 切回来仍可能启动旧镜像。
+
+## 启动分段、UART0 与运行期控制台（#49）
+
+ArceOS 直启时，ROM/二级 bootloader 已完成 UART0 的引脚、时钟和 115200 8N1 配置；平台层不重新配置这些参数，只使用轮询 TX/RX。`_start` 先保持中断关闭、设置启动栈并清 `.bss`，不会在 SYSTIMER 启动前假装有板端时间戳。
+
+`setup_timer_route` 启动 SYSTIMER UNIT0（40 MHz XTAL ÷ 2.5 = 16 MHz）后才建立板端时基。平台在三个位置记录该时基：UNIT0 启动、`init_early` 完成（含 `init_scheduler_clock`）、`init_later` 完成。应用据此输出 `P4_BOOT_PHASE phase=app_main|console_ready|first_help|self_check`；`wait_ns` 包含用户/终端发送延迟，主机端到端时间必须另测。ROM、加载器和 UNIT0 启动前的耗时不在该时基内，也不能用 `P4_PROBE=tick` 的 mcycle 校准替代。
+
+控制台就绪时只排空启动期间已进入 RX FIFO 的陈旧字节，然后开始接收命令。当前仍是单读者轮询控制台：不启用 UART0 RX 中断，不做运行期 reader handoff，不动态改波特率或引脚。`help`、`watch`、`timer`、`stop` 和 `status` 的职责在应用层；快速模式只跳过累计自检和 FreeRTOS 累计探针，不会把未跑项报告为通过。完整启动对照、命令和边界见 [#49 记录](../../project/evidence/p4-bsp/49/functional.md)。
+
+2026-12-14 实板结果：最终快速镜像在 COM5 冷启动 5/5 成功，首次有效 `help` 回复中位数 5327.2 ms（#47 基线 93532.0 ms）；默认双核完整自检、单核完整自检和硬浮点 CGU=1 启动分别通过。注意存在一个布局敏感启动问题：多一个格式化参数构建出的 `54d1b31f...` 镜像会卡在启动阶段，已回退并保留[拒绝记录](../../project/evidence/p4-bsp/49/reproduction/rejected-54d1.md)，根因仍 open。
 
 ## CLIC 单源中断探针（仅 v3.x）
 
@@ -77,7 +87,7 @@ scripts/p4/hello.sh check COM5
 
 在仓库根目录执行。`check` 要求 ArceOS 报告 `platform = esp32p4`、三个 FIFO 工作者按 `high,mid,low` 运行、高/中优先级和监控线程抢占忙等中的低优先级线程、输出每任务和全局调度数据，最后恰好一次 `P4_SCHED_OK`。镜像、ELF 和链接 map 保存在 `target/p4/arceos/`。这条路径不支持 `--idf` 或旧 revision；旧探针的 IDF 回退不变。
 
-- **启动与内存**：`os/arceos/configs/esp32p4.toml` 复用 axbuild 的裸机 RV32 构建入口。ROM 直接从 `0x40000000` 映射 flash；magic 后在 `+8` 进入 `_head`。代码和只读数据在 flash 执行或读取（XIP）；保留 `0x2000` 处的失效启动头，避免 ROM 误选旧 IDF。启动代码通过非缓存别名复制 `.data` 到 L2MEM、清 `.bss` 并安装单核 CPU-local 区。启动栈 32 KiB；其余栈和堆也只使用 `0x4ff80000..0x4ffa96b0`，不需要 PSRAM。目标默认用 RV32IMAC/ILP32；另有显式 RV32IMAFC/ILP32F 双核验收配置，不替换默认镜像。参见[应用构建和验收](../../apps/arceos/p4-model-demo/README.md#可选双核-rv32f-硬浮点)。
+- **启动与内存**：`os/arceos/configs/esp32p4.toml` 复用 axbuild 的裸机 RV32 构建入口。ROM 直接从 `0x40000000` 映射 flash；magic 后在 `+8` 进入 `_head`。代码和只读数据在 flash 执行或读取（XIP）；保留 `0x2000` 处的失效启动头，避免 ROM 误选旧 IDF。启动代码通过非缓存别名复制 `.data` 到 L2MEM、清 `.bss` 并安装单核 CPU-local 区。启动栈 32 KiB；其余栈和堆也只使用 `0x4ff80000..0x4ffa96b0`，不需要 PSRAM。目标默认用 RV32IMAC/ILP32；另有显式 RV32IMAFC/ILP32F 双核验收配置，不替换默认镜像。参见[应用构建和验收](../../apps/arceos/p4-io-demo/README.md#可选双核-rv32f-硬浮点)。
 - **中断**：运行时复用 SYSTIMER/CLIC 单源路由，按 ArceOS clockevent 的绝对 deadline 设置单次比较器（调度 tick 配置 1 ms）；已过期 deadline 至少延后一个 SYSTIMER tick。不使用测量探针的固定周期 ISR。RV32 trap 入口在任务栈保存整数寄存器和机器 CSR；先以 MIE 关闭的 `mret` 退出 CLIC 的活动等级，再进入公共 IRQ dispatch，避免切去另一任务后旧 CLIC 等级屏蔽同源中断。最终返回恢复原 `mcause`、`mstatus`、`mepc`。不支持 CPU1、嵌套中断或用户态。
 - **调度**：复用 `qemu-rv32-sched` 的 FIFO 场景，不在 P4 上运行 QEMU 的 RR 阶段。单独验证等待队列选择（`WAKE_ORDER=high,mid,low`），再让三个任务按 `READY_ORDER=low,mid,high` 全部就绪，最后验证 run queue 按优先级分派。调度表容量 32，服务线程与 demo 线程使用 8 KiB 栈。`runs` 是任务体入口次数（监控为采样轮数）；`run_wall_ns` 是墙钟时间（忙等任务包含被抢占的时间），不是 CPU 执行时间。`wake_latency_ns` 是软件睡眠到期至恢复的延迟，不是硬件 IRQ 响应时间；未做定时睡眠的任务显示 `N/A`。`SCHED_SWITCHES` 是全局切换快照。不同平台的主频、时钟与串口开销不同，不能用绝对值横比性能。
 
@@ -89,15 +99,11 @@ scripts/p4/hello.sh check COM5
 - **MSIP**：[ESP32-P4 TRM](https://www.espressif.com/sites/default/files/documentation/esp32-p4_technical_reference_manual_en.pdf) §2.8、§2.9.3：从发送核看，本核 CLINT MSIP 为 `0x2000_0000`，对端为 `0x2001_0000`，不是按绝对 hart ID 索引。写 bit 0 置位，接收核通过自己的 `clicintie[3]` 启用 CLIC 3；在公共 IRQ 分派前通过本核 MSIP 写零清源，并按设备与共享内存语义排序。不经外设中断矩阵；ESP-IDF `crosscore_int.c` 的 `FROM_CPU_INTRn` 是另一条路径。
 - **共享设备与原子操作**：候选对 [`rv32-m-atomic.rs`](../rv32-m-atomic.rs) 的 64 位操作同时关闭本核 MIE 和获取共享的 32 位原子锁。两核分别使用 SYSTIMER TARGET0、TARGET1；共享配置和 UNIT0 快照在同一 IRQ-save 锁下操作。轮询 UART 的 TX 写入和 RX 计数／读取分别串行化。
 
-ESP32-P4 v3.2 实板上，同一双核镜像通过 CLIC 对照、双向各 32 次 MSIP、跨 32 位进位的 20,000 次原子累加及屏蔽目标核定时器 IRQ 后的双向 FIFO 抢占，也通过既有 FIFO、NOHZ、性能、唤醒分析、模型和串口调度门禁。CPU0 的应用入口在启动初始化函数返回后才运行，以免保留启动帧挤占同一栈上的 M-mode IRQ 空间。单独的 `P4_SMP_OK` 不代替累计验收。
+ESP32-P4 v3.2 实板上，同一双核镜像通过 CLIC 对照、双向各 32 次 MSIP、跨 32 位进位的 20,000 次原子累加及屏蔽目标核定时器 IRQ 后的双向 FIFO 抢占，也通过既有 FIFO、NOHZ、性能、唤醒分析和当时的串口调度门禁。CPU0 的应用入口在启动初始化函数返回后才运行，以免保留启动帧挤占同一栈上的 M-mode IRQ 空间。单独的 `P4_SMP_OK` 不代替累计验收。
 
 ## 性能基准（独立镜像）
 
-`P4_PROBE=rtos-perf` 测量等优先级 FIFO 主动让出后的任务交接、定时到期到任务恢复、Queue 和灰度帧差。`P4_PROBE=irq-latency` 是独立裸机镜像：在 HP CPU0 只启用 SYSTIMER TARGET0，读取比较器 deadline 到 ISR 入口内 UNIT0 latch 的差值。另用 `P4_PROBE=tick` 测周期到达间隔；三者的测量边界不能互换。复现命令与判读见 [`rtos-perf`](../../apps/arceos/rtos-perf/README.md)。
-
-## OV5647 单帧采集（ESP-IDF）
-
-[摄像头 V1](examples/camera-v1/README.md) 是独立 ESP-IDF 示例，用于验证 MIPI-CSI 并经串口导出一张 JPEG。它不修改 ArceOS 驱动；切换固件前请先备份板上镜像。
+`P4_PROBE=rtos-perf` 测量等优先级 FIFO 主动让出后的任务交接、定时到期到任务恢复和 Queue。`P4_PROBE=irq-latency` 是独立裸机镜像：在 HP CPU0 只启用 SYSTIMER TARGET0，读取比较器 deadline 到 ISR 入口内 UNIT0 latch 的差值。另用 `P4_PROBE=tick` 测周期到达间隔；三者的测量边界不能互换。复现命令与判读见 [`rtos-perf`](../../apps/arceos/rtos-perf/README.md)。
 
 ## 地址和启动契约
 

@@ -9,6 +9,8 @@ repository.workspace = true
 publish = false
 
 [features]
+# Suppress successful CLIC probe details, never failure traces.
+quiet-demo = []
 arceos = ["dep:ax-cpu", "dep:ax-plat", "dep:ax-percpu", "dep:cpu-local", "dep:ax-lazyinit"]
 # Run the isolated nested CLIC experiment before runtime timer ownership begins.
 cumulative-nested-probe = ["arceos"]

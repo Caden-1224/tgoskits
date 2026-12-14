@@ -5983,7 +5983,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "p4-model-demo"
+name = "p4-io-demo"
 version = "0.1.0"
 dependencies = [
  "ax-alloc",

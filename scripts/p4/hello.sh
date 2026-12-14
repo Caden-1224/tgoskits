@@ -25,9 +25,8 @@ case $probe in
     timer) expected=P4_TIMER_OK; start='platform = esp32p4' ;;
     irq-latency) expected=P4_IRQ_LATENCY_OK; start=P4_IRQ_LATENCY_START ;;
     rtos-perf) expected='RTOS_PERF_OK env=p4'; start='RTOS_PERF_START env=p4' ;;
-    model) expected=P4_MODEL_OK; start=P4_MODEL_START ;;
     freertos) expected=P4_FREERTOS_OK; start=P4_FREERTOS_START ;;
-    *) fail 'P4_PROBE must be hello, clic, clic-nested, tick, sched, timer, irq-latency, rtos-perf, model or freertos' ;;
+    *) fail 'P4_PROBE must be hello, clic, clic-nested, tick, sched, timer, irq-latency, rtos-perf or freertos' ;;
 esac
 example="p4-$probe"
 if [[ $probe == timer && ,${features}, != *,esp32p4,* ]]; then
@@ -64,11 +63,10 @@ flash_path() {
 }
 
 build_direct() {
-    if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == model || $probe == freertos ]]; then
+    if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == freertos ]]; then
         local target_dir="$PWD/target/p4/arceos" package=qemu-rv32-sched
         if [[ $probe == timer ]]; then package=qemu-rv32-timer; fi
         if [[ $probe == rtos-perf ]]; then package=rtos-perf; fi
-        if [[ $probe == model ]]; then package=p4-model-demo; fi
         if [[ $probe == freertos ]]; then package=qemu-rv32-freertos; fi
         mkdir -p "$target_dir"
         local -a smp_args=()
@@ -120,7 +118,7 @@ build_direct() {
 }
 
 build_idf() {
-    [[ $probe != sched && $probe != timer && $probe != rtos-perf && $probe != model && $probe != freertos && $probe != clic-nested ]] || fail 'This probe requires ROM direct boot'
+    [[ $probe != sched && $probe != timer && $probe != rtos-perf && $probe != freertos && $probe != clic-nested ]] || fail 'This probe requires ROM direct boot'
     build "$1"
     image="${map%.map}-idf.bin"
     "$espflash" save-image --chip esp32p4 --flash-size "$2" --min-chip-rev "$3" \
@@ -157,7 +155,7 @@ case $mode in
         esac
         print_image
         flash_baud=115200
-        if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == model || $probe == freertos ]]; then flash_baud=460800; fi
+        if [[ $probe == sched || $probe == timer || $probe == rtos-perf || $probe == freertos ]]; then flash_baud=460800; fi
         "$espflash" write-bin --chip esp32p4 --port "$port" --baud "$flash_baud" \
             --non-interactive --skip-update-check 0x0 "$(flash_path "$image")"
         ;;
@@ -169,7 +167,7 @@ case $mode in
         ;;
     check|check-log)
         [[ -n $port && ( -z ${3:-} || $3 == --idf ) ]] || fail 'Usage: hello.sh {check PORT|check-log FILE} [--idf]'
-        [[ ${3:-} != --idf || ( $probe != sched && $probe != timer && $probe != rtos-perf && $probe != model && $probe != freertos && $probe != clic-nested ) ]] || fail 'This probe requires ROM direct boot'
+        [[ ${3:-} != --idf || ( $probe != sched && $probe != timer && $probe != rtos-perf && $probe != freertos && $probe != clic-nested ) ]] || fail 'This probe requires ROM direct boot'
         if [[ $mode == check ]]; then
             log=$(mktemp)
             trap 'rm -f -- "$log"' EXIT
@@ -178,7 +176,6 @@ case $mode in
             if [[ $nohz_probe == 1 ]]; then seconds=60; fi
             if [[ $probe == timer ]]; then seconds=180; fi
             if [[ $probe == rtos-perf ]]; then seconds=75; fi
-            if [[ $probe == model ]]; then seconds=30; fi
             if [[ $probe == freertos ]]; then seconds=180; fi
             timeout --kill-after=5s -s INT "$seconds" "$espflash" monitor --chip esp32p4 --port "$port" \
                 --monitor-baud 115200 --non-interactive --no-addresses --skip-update-check \
@@ -230,44 +227,6 @@ case $mode in
             [[ $(grep -Ec '^[01]: Rx: Blink[12]$' <<< "$output") -ge 2 ]] || fail 'Missing blinky queue receives'
             ! grep -Eq 'FREERTOS_[A-Z_]*FAIL' <<< "$output" || fail 'FreeRTOS probe failure reported'
             ! grep -Fq '2nd stage bootloader' <<< "$output" || fail 'Expected ROM direct boot for freertos probe'
-        fi
-        if [[ $probe == model ]]; then
-            grep -Fxq 'WAKE_SAMPLES target=100 wake_warmup=5 timed_runs=100 inference_warmup=8' <<< "$output" ||
-                fail 'Invalid model sample plan'
-            grep -Eq '^MODEL_PAYLOAD bytes=3102 limit=16384 work_buffer_bytes=668 work_limit=4096$' <<< "$output" ||
-                fail 'Model exceeds payload or work-buffer budget'
-            grep -Eq '^GOLDEN_PAYLOAD bytes=3195 vectors=72$' <<< "$output" ||
-                fail 'Invalid board golden payload'
-            golden_vectors=$(grep -oE '^GOLDEN_PAYLOAD bytes=[0-9]+ vectors=[0-9]+$' <<< "$output" | cut -d= -f3)
-            [[ -n $golden_vectors ]] || fail 'Missing board golden count'
-            grep -Eq "^MODEL_PARITY vectors=${golden_vectors} passed=${golden_vectors} failed=0$" <<< "$output" ||
-                fail 'Model parity failed'
-            grep -Eq '^INFERENCE_TIMING runs=100 warmup=8 p50_ns=[0-9]+ p95_ns=[0-9]+ max_ns=[0-9]+ source=warm_single_inference$' <<< "$output" ||
-                fail 'Invalid inference timing report'
-            grep -Eq '^SCHED_WAKE period_ms=10 threshold_us=15000 idle_samples=100 idle_max_us=[0-9]+ idle_overruns=0 busy_samples=100 busy_max_us=[0-9]+ busy_overruns=0 preempted_during_inference=[1-9][0-9]*$' <<< "$output" ||
-                fail 'Scheduling acceptance failed'
-            idle_max=$(grep -oE 'idle_max_us=[0-9]+' <<< "$output" | cut -d= -f2)
-            busy_max=$(grep -oE 'busy_max_us=[0-9]+' <<< "$output" | cut -d= -f2)
-            [[ $idle_max -le 15000 && $busy_max -le 15000 ]] ||
-                fail 'Wake latency exceeds threshold'
-            heap_before=$(grep -oE '^HEAP_TIMING before=[0-9]+' <<< "$output" | cut -d= -f2)
-            heap_after=$(grep -oE '^HEAP_TIMING before=[0-9]+ after=[0-9]+' <<< "$output" | cut -d= -f3)
-            heap_busy_before=$(grep -oE '^HEAP_BUSY before=[0-9]+' <<< "$output" | cut -d= -f2)
-            heap_busy_after=$(grep -oE '^HEAP_BUSY before=[0-9]+ after=[0-9]+' <<< "$output" | cut -d= -f3)
-            grep -Eq '^HEAP after_joins available_bytes=[1-9][0-9]* used_bytes=[0-9]+$' <<< "$output" ||
-                fail 'Invalid post-join heap report'
-            [[ -n $heap_before && $heap_before == "$heap_after" ]] ||
-                fail 'Timed inference changed available heap'
-            [[ -n $heap_busy_before && $heap_busy_before == "$heap_busy_after" ]] ||
-                fail 'Busy inference changed available heap'
-            stack_worker=$(grep -oE 'observed_lower_bound_bytes=[0-9]+' <<< "$output" | head -1 | cut -d= -f2)
-            stack_ticker=$(grep -oE 'observed_lower_bound_bytes=[0-9]+' <<< "$output" | tail -1 | cut -d= -f2)
-            grep -Eq '^STACK worker stack_size=8192 observed_lower_bound_bytes=[1-9][0-9]* ticker stack_size=8192 observed_lower_bound_bytes=[0-9]+ method=entry_sp_minus_min_sp$' <<< "$output" ||
-                fail 'Invalid stack measurement'
-            [[ $stack_worker -lt 8192 && $stack_ticker -lt 8192 ]] ||
-                fail 'Stack lower bound reaches stack size'
-            ! grep -Fq '2nd stage bootloader' <<< "$output" ||
-                fail 'Expected ROM direct boot for model probe'
         fi
         if [[ $probe == sched ]]; then
             if [[ $nohz_probe == 1 ]]; then

@@ -32,7 +32,7 @@ const SAMPLE_LIMIT_NS: u64 = if P4 { 30_000_000 } else { 10_000_000 };
 
 pub(super) fn run() {
     set_current_thread_affinity(super::cpu0_affinity()).expect("pin NOHZ probe to CPU0");
-    println!(
+    demo_trace!(
         "RV32_NOHZ_START target={TARGET} samples={SAMPLE_COUNT} sleep_ns={SLEEP_NS} \
          p99_limit_ns={P99_LIMIT_NS} sample_limit_ns={SAMPLE_LIMIT_NS}"
     );
@@ -63,17 +63,18 @@ pub(super) fn run() {
             .expect("idle clockevent must remain armed");
         let idle_ns = wait.exited_ns - wait.entered_ns;
 
-        println!(
+        demo_trace!(
             "RV32_NOHZ_WAKE sample={sample} deadline_ns={} resumed_ns={} armed_ns={armed_ns} \
              entered_ns={} exited_ns={} idle_ns={idle_ns} periodic_ticks={} clockevents={} \
-             waits={}",
+             waits={} irq_entry_ns={}",
             deadline.as_nanos(),
             resumed.as_nanos(),
             wait.entered_ns,
             wait.exited_ns,
             wait.periodic_ticks,
             wait.clockevents,
-            wait.sequence - previous_wait
+            wait.sequence - previous_wait,
+            wait.irq_entry_ns.expect("idle timer IRQ entry")
         );
         assert_eq!(wait.sequence - previous_wait, 1, "expected one idle wait");
         assert_eq!(wait.periodic_ticks, 0, "periodic tick during idle sleep");

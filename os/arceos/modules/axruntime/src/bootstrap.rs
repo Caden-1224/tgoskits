@@ -84,11 +84,23 @@ fn initialize_primary(cpu_id: usize, arg: usize) {
     // This is a no-op for allocator backends that do not need per-CPU state.
     ax_alloc::init_percpu_slab(cpu_id);
     ax_hal::init_early(cpu_id, arg);
-    let log_level = option_env!("AX_LOG").unwrap_or("info");
+    let log_level = if cfg!(feature = "quiet-demo") {
+        "error"
+    } else {
+        option_env!("AX_LOG").unwrap_or("info")
+    };
 
     ax_println!("{}", LOGO);
-    ax_println!(
-        indoc::indoc! {"
+    if cfg!(feature = "quiet-demo") {
+        ax_println!(
+            "ArceOS | {} | {} | {} CPUs",
+            crate::hal::platform_name(),
+            crate::build_info::ARCH,
+            ax_hal::cpu_num(),
+        );
+    } else {
+        ax_println!(
+            indoc::indoc! {"
             arch = {}
             platform = {}
             target = {}
@@ -97,14 +109,15 @@ fn initialize_primary(cpu_id: usize, arg: usize) {
             backtrace = {}
             smp = {}
         "},
-        crate::build_info::ARCH,
-        crate::hal::platform_name(),
-        crate::build_info::TARGET,
-        crate::build_info::MODE,
-        log_level,
-        axbacktrace::is_enabled(),
-        ax_hal::cpu_num()
-    );
+            crate::build_info::ARCH,
+            crate::hal::platform_name(),
+            crate::build_info::TARGET,
+            crate::build_info::MODE,
+            log_level,
+            axbacktrace::is_enabled(),
+            ax_hal::cpu_num()
+        );
+    }
 
     ax_log::init();
     ax_log::set_max_level(log_level); // no effect if set `log-level-*` features

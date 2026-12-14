@@ -525,7 +525,7 @@ pub(crate) fn timer_irq_handler(ctx: ax_hal::irq::IrqContext) -> ax_hal::irq::Ir
     );
     let outcome = crate::thread::on_clock_event(now, scheduler_event);
     #[cfg(feature = "idle-clockevent-probe")]
-    idle_probe::record_clockevent(periodic_tick_ns.is_some());
+    idle_probe::record_clockevent(periodic_tick_ns.is_some(), entry.as_nanos());
     if let Some(tick_ns) = periodic_tick_ns {
         if COUNT_PERIODIC_TICKS {
             PERIODIC_TICKS.fetch_add(1, Ordering::Relaxed);

@@ -8,6 +8,8 @@ repository = "https://github.com/rcore-os/tgoskits"
 version = "0.13.5"
 
 [features]
+# Hide the startup logo and build information only.
+quiet-demo = []
 default = []
 
 ext-ld = []

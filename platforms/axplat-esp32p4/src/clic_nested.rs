@@ -136,6 +136,7 @@ pub(crate) unsafe fn run_boot_probe() {
             Ok(())
         }
     }
+    #[cfg(not(feature = "quiet-demo"))]
     crate::write_bytes(b"P4_CLIC_NESTED_START\r\n");
     // The trial uses mcycle for watchdog bounds; don't pass this configuration into ArceOS.
     let inhibit: u32;
@@ -163,7 +164,7 @@ fn measure(log: &mut impl Write, threshold: u32) -> Result<(), ClicNestedError> 
     let (mut min, mut max, mut bins) = (u32::MAX, 0, [0; BINS.len() + 1]);
     for index in 0..SAMPLES {
         let (valid, elapsed, before_unmask, foreground) = trial(threshold);
-        if index == 0 || !valid {
+        if !valid || (index == 0 && !cfg!(feature = "quiet-demo")) {
             writeln!(
                 log,
                 "P4_CLIC_NESTED_TRACE mode={mode} sample={index} low_exit_pending={} \
@@ -183,11 +184,13 @@ fn measure(log: &mut impl Write, threshold: u32) -> Result<(), ClicNestedError> 
         max = max.max(elapsed);
         bins[BINS.partition_point(|&end| elapsed > end)] += 1;
     }
-    writeln!(
-        log,
-        "P4_CLIC_NESTED_TIMING mode={mode} samples={SAMPLES} hz=16000000 min_ticks={min} \
-         max_ticks={max} bins_le_ticks={BINS:?} counts={bins:?}\r"
-    )?;
+    if !cfg!(feature = "quiet-demo") {
+        writeln!(
+            log,
+            "P4_CLIC_NESTED_TIMING mode={mode} samples={SAMPLES} hz=16000000 min_ticks={min} \
+             max_ticks={max} bins_le_ticks={BINS:?} counts={bins:?}\r"
+        )?;
+    }
     Ok(())
 }
 

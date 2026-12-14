@@ -54,7 +54,7 @@ pub(super) fn run() {
             for handle in handles {
                 assert_eq!(handle.join().unwrap(), 0);
             }
-            println!(
+            demo_trace!(
                 "RV32F_PHASE cpu={cpu} mode={mode} elapsed_ns={}",
                 started.elapsed().as_nanos()
             );
@@ -127,7 +127,7 @@ fn run_peer(cpu: usize, peer: usize, mode: &str, cooperative: bool, progress: &[
     let resumed_hart: usize;
     unsafe { asm!("csrr {}, mhartid", out(reg) resumed_hart, options(nomem, nostack)) };
     assert_eq!(resumed_hart, cpu);
-    println!(
+    demo_trace!(
         "RV32F_PEER cpu={cpu} mode={mode} peer={peer} rounds={ROUNDS} waited={waited} fcsr={:#x}",
         expected[32]
     );

@@ -13,9 +13,22 @@
 //! std build); keep the observable output in sync so the two runs stay comparable.
 //! shortcut: the demo body is mirrored rather than shared until a no_std demo
 //! crate exists; update both when the scheduling scenario changes.
+//!
+//! Enable `quiet-demo` to hide progress traces while retaining failures,
+//! summaries, and interactive probe output.
 
 #![no_std]
 
+macro_rules! demo_trace {
+    ($($arg:tt)*) => {
+        if !cfg!(feature = "quiet-demo") {
+            ax_std::println!($($arg)*);
+        }
+    };
+}
+
+#[cfg(feature = "p4-cumulative")]
+mod m6_probe;
 #[cfg(feature = "nohz-probe")]
 mod nohz_probe;
 #[cfg(all(target_arch = "riscv32", target_feature = "f", feature = "rv32f-probe"))]
@@ -165,7 +178,7 @@ impl DemoStats {
                 .fetch_add(1, Ordering::Relaxed),
             other => unreachable!("unknown task {other}"),
         };
-        println!("PREEMPT low_by={name}");
+        demo_trace!("PREEMPT low_by={name}");
     }
 }
 
@@ -205,7 +218,7 @@ fn worker(shared: Arc<DemoShared>, name: &'static str, index: usize, priority: u
     let entry = Instant::now();
     task.runs.fetch_add(1, Ordering::Relaxed);
     stats.run_order.lock().push(name);
-    println!("RUN task={name} priority={priority}");
+    demo_trace!("RUN task={name} priority={priority}");
 
     if name == "low" {
         stats.low_busy.store(true, Ordering::Release);
@@ -284,7 +297,7 @@ fn monitor(shared: Arc<DemoShared>) {
             "worker ran before monitor blocked"
         );
     }
-    println!("READY_ORDER=low,mid,high");
+    demo_trace!("READY_ORDER=low,mid,high");
 
     let mut tick = 0;
     loop {
@@ -297,7 +310,7 @@ fn monitor(shared: Arc<DemoShared>) {
             tick_start.saturating_sub(deadline).as_nanos() as u64,
             Ordering::Relaxed,
         );
-        println!("MONITOR tick={tick}");
+        demo_trace!("MONITOR tick={tick}");
         shared.stats.record_preemption("monitor");
         let done = shared.stats.workers_done.load(Ordering::Acquire) == WORKER_COUNT;
         shared.stats.monitor.run_wall_ns.fetch_add(
@@ -510,7 +523,7 @@ fn fifo_spawn_phase() {
             .expect("spawn FIFO child")
             .join()
             .expect("join FIFO child");
-        println!(
+        demo_trace!(
             "FIFO_SPAWN case={case} creator={creator_rank} child={child_rank} \
              timer_irqs={timer_irqs}"
         );
@@ -570,6 +583,13 @@ pub fn run() {
     {
         queue_irq_probe::run();
         notification_irq_probe::run();
+    }
+
+    #[cfg(feature = "p4-cumulative")]
+    {
+        m6_probe::run();
+        // join observes exit, not reclamation of both 8 KiB stacks.
+        thread::sleep(Duration::from_millis(200));
     }
 
     let shared = Arc::new(DemoShared::new());

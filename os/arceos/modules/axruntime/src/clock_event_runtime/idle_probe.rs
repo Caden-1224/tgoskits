@@ -15,6 +15,8 @@ pub struct IdleClockEventSample {
     pub entered_ns: u64,
     /// Monotonic time after interrupt service and before restarting the tick.
     pub exited_ns: u64,
+    /// Timer handler entry for the last serviced clockevent in this wait.
+    pub irq_entry_ns: Option<u64>,
     /// Physical comparator deadline committed by the local clockevent owner.
     pub armed_deadline_ns: Option<u64>,
     /// Periodic scheduler ticks serviced during the wait.
@@ -27,6 +29,7 @@ struct IdleProbe {
     last_wait: RawSpinLock<Option<IdleClockEventSample>>,
     periodic_ticks: AtomicU64,
     clockevents: AtomicU64,
+    last_entry_ns: AtomicU64,
 }
 
 static PROBES: [IdleProbe; crate::CPU_CAPACITY] = [const {
@@ -34,6 +37,7 @@ static PROBES: [IdleProbe; crate::CPU_CAPACITY] = [const {
         last_wait: RawSpinLock::new(None),
         periodic_ticks: AtomicU64::new(0),
         clockevents: AtomicU64::new(0),
+        last_entry_ns: AtomicU64::new(0),
     }
 }; crate::CPU_CAPACITY];
 
@@ -45,9 +49,10 @@ fn current_probe() -> &'static IdleProbe {
     &PROBES[cpu]
 }
 
-pub(super) fn record_clockevent(periodic: bool) {
+pub(super) fn record_clockevent(periodic: bool, entry_ns: u64) {
     debug_assert!(!ax_cpu::interrupt::irqs_enabled());
     let probe = current_probe();
+    probe.last_entry_ns.store(entry_ns, Ordering::Relaxed);
     probe.clockevents.fetch_add(1, Ordering::Relaxed);
     if periodic {
         probe.periodic_ticks.fetch_add(1, Ordering::Relaxed);
@@ -101,6 +106,7 @@ pub(crate) fn finish_idle_wait(baseline: IdleWaitBaseline) {
         sequence,
         entered_ns: baseline.entered_ns,
         exited_ns,
+        irq_entry_ns: (clockevents != 0).then(|| probe.last_entry_ns.load(Ordering::Relaxed)),
         armed_deadline_ns: baseline.armed_deadline_ns,
         periodic_ticks,
         clockevents,

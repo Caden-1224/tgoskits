@@ -16,7 +16,6 @@ use ax_std::{
             },
         },
     },
-    println,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::Relaxed},
@@ -65,7 +64,7 @@ pub(super) fn run() -> u8 {
     } else {
         "global_heap_delta_bytes"
     };
-    println!(
+    detail_println!(
         "FIXED_SCHED_OK levels={max} startup_heap_bytes={heap_at_start} peers={PEERS} \
          {heap_metric}={peers_heap} stack_bytes={STACK_SIZE}"
     );

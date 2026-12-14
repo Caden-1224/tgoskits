@@ -26,7 +26,6 @@ P4_PROBE=sched scripts/p4/hello.sh check "$port"
 | `fifo_yield_handoff` | FIFO 10 两任务交替 `yield_now`，先预热 16 对，再测 5,000 对（10,000 次单向交接）；让出前读 `mcycle`，对端运行后立即读 `mcycle` | 包括调度、寄存器切换和打点，不是汇编换栈函数的独占周期 |
 | `deadline_to_resume` | 256 次尝试，各设一个 4 ms 后的绝对 deadline；取任务恢复后读时钟减 deadline | ns；包含计时器和调度，不是外部 GPIO 唤醒 |
 | `queue_spsc` | 4,096 条 8 字节时间戳，容量 8；同核 FIFO 生产者/消费者，包含阻塞与唤醒；首条发送前到末条接收后算吞吐，每条发送前到 `recv` 返回后算延迟 | msg/s 与 ns；任务 API，不是 ISR fast path 吞吐 |
-| `frame_diff_160x120` | 256 次遍历两张只读合成灰度帧（P4 从 XIP Flash 读取），按 5×5 块比较灰度均值；阈值 32，静态输入为 0，32×24 块移动对照应有 30/768 块变化 | `mcycle` 差；不含采集、JPEG、降采样或运动触发调度 |
 | `alarm_to_isr_latch` | 独立 P4 裸机镜像，SYSTIMER TARGET0 逐次设置 2 ms 单次 alarm，测 256 次；确认 IRQ 后在 ISR 内锁存同一 UNIT0 | 16 MHz ticks（62.5 ns/tick）；包含软件入口和锁存开销，不是外部信号到第一条指令的纯硬件延迟 |
 | `P4_TICK` | 独立 P4 裸机镜像，1 kHz 周期模式，1,001 个 `mcycle` 采样得到 1,000 个区间 | ns；峰峰抖动 = max − min，另输出相对 1 ms 的绝对偏差直方图；不是 ArceOS 负载下的 tick |
 
@@ -71,7 +70,7 @@ unset AX_TASK_RT_PRIORITY_LEVELS
 
 ## 单核 RV32：定时唤醒长尾探针
 
-`wake-latency-probe` 是独立的唤醒负载，不运行默认基准的交接、队列和帧差测试。它在同一个 release 镜像中交替执行三个模式，各 256 次 FIFO 10 的 12 ms 绝对睡眠。较长的提前量避免 P4 上部分 4 ms 尝试没有进入可追踪的定时唤醒路径。采样存储在负载入口按固定容量分配，系统同时只追踪一个睡眠中的任务；全部采样结束才输出串口日志。QEMU 检查依赖项目 Rust/xtask 工具链、`qemu-system-riscv32`、Bash、`timeout`、`awk` 和 `grep`；可用 `QEMU_TIMEOUT` 覆盖默认超时（120 秒）。
+`wake-latency-probe` 是独立的唤醒负载，不运行默认基准的交接和队列测试。它在同一个 release 镜像中交替执行三个模式，各 256 次 FIFO 10 的 12 ms 绝对睡眠。较长的提前量避免 P4 上部分 4 ms 尝试没有进入可追踪的定时唤醒路径。采样存储在负载入口按固定容量分配，系统同时只追踪一个睡眠中的任务；全部采样结束才输出串口日志。QEMU 检查依赖项目 Rust/xtask 工具链、`qemu-system-riscv32`、Bash、`timeout`、`awk` 和 `grep`；可用 `QEMU_TIMEOUT` 覆盖默认超时（120 秒）。
 
 ```bash
 bash scripts/riscv32/check-qemu-rv32-wake-latency.sh  # 只检查边界和样本数
@@ -149,6 +148,5 @@ P4 单核约 40 MHz，12 ms 绝对睡眠；每种各 256 次，在同一 release
 | 裸机 1 kHz tick，峰峰抖动 | 1.300 µs；1,000 个间隔中 996 个的绝对偏差 ≤250 ns |
 | 裸机 alarm 到 ISR 内锁存，均值 / p99 | 1.844 / 1.875 µs |
 | Queue 吞吐 / 平均延迟 | 126 msg/s / 74.528 ms |
-| 160×120、5×5 块均值帧差，均值 / p99 | 165,842 / 183,072 周期（约 4.15 / 4.58 ms） |
 
 只报告本次运行，不把结果视为实时上界、CI 阈值或 QEMU/P4 加速比。CSV 空白表示没有采集该统计量。`evidence` 列是本地 `project/evidence/perf/` 中的源日志文件名；其它环境可按上方命令从自己的 `PERF`/`P4_TICK` 输出重建表格。

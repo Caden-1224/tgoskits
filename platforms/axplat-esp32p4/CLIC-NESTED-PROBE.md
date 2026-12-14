@@ -4,7 +4,7 @@
 
 `p4-clic-nested` 通过 `probe_clic_nested()` 在裸机 HP CPU0 上独占 CLIC 和 SYSTIMER；CPU1 保持停驻。探针使用独立的 `p4_clic_nested_entry`，不改变 ArceOS 的中断处理策略。
 
-[P4 累计镜像](../../apps/arceos/p4-model-demo/README.md#p4-累计验收镜像)在 ArceOS 初始化前运行同一实验；成功后恢复运行时向量、阈值和 `mcountinhibit`，运行时再重新初始化定时器和矩阵。累计串口验收必须在同一轮启动中同时看到两个对照结果和后续的调度、性能、模型与 UART 结果。裸机复现只用于隔离问题。
+[P4 累计镜像](../../apps/arceos/p4-io-demo/README.md#p4-累计验收镜像)在 ArceOS 初始化前运行同一实验；成功后恢复运行时向量、阈值和 `mcountinhibit`，运行时再重新初始化定时器和矩阵。累计串口验收必须在同一轮启动中同时看到两个对照结果和后续的调度、性能与 UART 结果。裸机复现只用于隔离问题。
 
 ### 1.1 中断源和等级
 

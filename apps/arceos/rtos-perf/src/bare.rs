@@ -1,6 +1,15 @@
 //! Same-CPU ArceOS measurements. UART output stays outside timed intervals.
 
-use core::{arch::asm, cmp::Reverse, hint::black_box};
+use core::{arch::asm, cmp::Reverse};
+
+/// `quiet-demo` hides detailed success output, not probes or validation.
+macro_rules! detail_println {
+    ($($arg:tt)*) => {
+        if !cfg!(feature = "quiet-demo") {
+            ax_std::println!($($arg)*);
+        }
+    };
+}
 
 #[cfg(feature = "fixed-sched-probe")]
 mod fixed_sched_probe;
@@ -33,25 +42,6 @@ const HANDOFF_PAIRS: usize = 5_000;
 const WARMUP_PAIRS: usize = 16;
 const WAKE_SAMPLES: usize = 256;
 const QUEUE_MESSAGES: u32 = 4_096;
-const FRAME_WIDTH: usize = 160;
-const FRAME_PIXELS: usize = FRAME_WIDTH * 120;
-const FRAME_SAMPLES: usize = 256;
-
-// Read-only fixtures stay in flash on P4, not in the small kernel heap.
-static BASELINE: [u8; FRAME_PIXELS] = [32; FRAME_PIXELS];
-static CHANGED: [u8; FRAME_PIXELS] = {
-    let mut pixels = BASELINE;
-    let mut y = 40;
-    while y < 64 {
-        let mut x = 48;
-        while x < 80 {
-            pixels[y * FRAME_WIDTH + x] = 96;
-            x += 1;
-        }
-        y += 1;
-    }
-    pixels
-};
 
 // P4 reports core cycles; QEMU TCG exposes an emulated mcycle, not real CPU cycles.
 fn cycle() -> u32 {
@@ -88,7 +78,9 @@ fn report_sorted(name: &str, unit: &str, samples: &mut [u32]) {
     let p99 = samples[(n * 99).div_ceil(100) - 1];
     let mean = samples.iter().map(|&v| u64::from(v)).sum::<u64>() / n as u64;
     assert!(max > 0, "measurement clock must advance");
-    println!("PERF metric={name} unit={unit} n={n} min={min} mean={mean} p99={p99} max={max}");
+    detail_println!(
+        "PERF metric={name} unit={unit} n={n} min={min} mean={mean} p99={p99} max={max}"
+    );
 }
 
 // Nearest-rank p99 is the smallest of the largest 101 of 10,000 samples.
@@ -137,7 +129,7 @@ impl HandoffSamples {
         let p99 = self.tail.peek().expect("complete handoff sample set").0;
         let mean = self.sum / n as u64;
         assert!(max > 0, "measurement clock must advance");
-        println!(
+        detail_println!(
             "PERF metric=fifo_yield_handoff unit=mcycle n={n} min={min} mean={mean} p99={p99} \
              max={max}"
         );
@@ -214,54 +206,10 @@ fn queue() {
     let per_sec = u64::from(QUEUE_MESSAGES) * 1_000_000_000 / elapsed;
     let mean = sum / u64::from(QUEUE_MESSAGES);
     assert!(per_sec > 0 && mean > 0);
-    println!(
+    detail_println!(
         "PERF metric=queue_spsc n={QUEUE_MESSAGES} capacity=8 bytes=8 elapsed_ns={elapsed} \
          msg_per_s={per_sec} mean_ns={mean}"
     );
-}
-
-fn changed_blocks(a: &[u8; FRAME_PIXELS], b: &[u8; FRAME_PIXELS]) -> usize {
-    const BLOCK: usize = 5;
-    const AREA: u16 = (BLOCK * BLOCK) as u16;
-    const MEAN_DELTA_THRESHOLD: u16 = 32;
-    let mut count = 0;
-    for (a_rows, b_rows) in a
-        .as_chunks::<{ FRAME_WIDTH * BLOCK }>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<{ FRAME_WIDTH * BLOCK }>().0)
-    {
-        for x in (0..FRAME_WIDTH).step_by(BLOCK) {
-            let mut sum_a = 0;
-            let mut sum_b = 0;
-            for y in 0..BLOCK {
-                let start = y * FRAME_WIDTH + x;
-                for i in start..start + BLOCK {
-                    sum_a += u16::from(a_rows[i]);
-                    sum_b += u16::from(b_rows[i]);
-                }
-            }
-            count += usize::from(sum_a.abs_diff(sum_b) >= MEAN_DELTA_THRESHOLD * AREA);
-        }
-    }
-    count
-}
-
-fn frame_diff() {
-    assert_eq!(
-        changed_blocks(black_box(&BASELINE), black_box(&BASELINE)),
-        0
-    );
-    let mut samples = [0; FRAME_SAMPLES];
-    for sample in &mut samples {
-        let start = cycle();
-        let changed_blocks = black_box(changed_blocks(black_box(&BASELINE), black_box(&CHANGED)));
-        let elapsed = cycle().wrapping_sub(start);
-        // Six columns cross the threshold in each of five rows of blocks.
-        assert_eq!(changed_blocks, 30);
-        *sample = elapsed;
-    }
-    report_sorted("frame_diff_160x120", "mcycle", &mut samples);
 }
 
 /// Run the configured standalone benchmark.
@@ -283,7 +231,7 @@ pub fn run() {
     } else {
         "qemu-rv32"
     };
-    println!("RTOS_PERF_START env={environment}");
+    detail_println!("RTOS_PERF_START env={environment}");
     if cfg!(feature = "esp32p4") {
         let start = cycle();
         let start_ns = now_ns();
@@ -295,13 +243,12 @@ pub fn run() {
         };
         let hz = u64::from(cycle().wrapping_sub(start)) * 1_000_000_000 / elapsed;
         assert!(hz > 0);
-        println!("PERF_CLOCK source=systimer cpu_hz={hz}");
+        detail_println!("PERF_CLOCK source=systimer cpu_hz={hz}");
     }
     if !cfg!(feature = "wake-latency-probe") || cfg!(feature = "p4-cumulative") {
         measure_fifo_yield_handoff();
         deadline_wake();
         queue();
-        frame_diff();
     }
     if cfg!(feature = "p4-cumulative") {
         println!("RTOS_PERF_OK env={environment}");

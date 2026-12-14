@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-click regression for the RTOS project's verification layers.
 #
-#   host  ax-task / freertos-shim / ax-runtime host suites, text model and UART parser tests
-#   build compile the ESP32-P4 model demo for riscv32imac (no hardware)
+#   host  ax-task / freertos-shim / ax-runtime host suites, UART parser tests
+#   build compile the ESP32-P4 I/O demo for riscv32imac (no hardware)
 #   loom  ax-task inline loom models + queue ISR loom model
 #   qemu  every QEMU RV32 bare-metal and ArceOS check
 #   p4    build, flash and observe the requested ESP32-P4 probes (hardware)
@@ -32,8 +32,8 @@ usage() {
     cat >&2 <<'EOF'
 Usage: scripts/test/project-rtos-matrix.sh [host|build|loom|qemu|p4|all]...
 
-  host  host-test semantics (ax-task, freertos-shim, ax-runtime, text model, P4 UART parser)
-  build compile the ESP32-P4 model demo for riscv32imac (no hardware)
+  host  host-test semantics (ax-task, freertos-shim, ax-runtime, P4 UART parser)
+  build compile the ESP32-P4 I/O demo for riscv32imac (no hardware)
   loom  loom protocol models (ax-task lib filter + queue_isr_loom)
   qemu  QEMU RV32 boot, trap, context-switch and ArceOS checks
   p4    P4 board probes; requires P4_PORT (for example P4_PORT=COM5)
@@ -53,22 +53,20 @@ run_host() {
     cargo test -p freertos-shim --features host-test --lib
     echo "==> host layer: ax-runtime host suite"
     cargo test -p ax-runtime --features host-test
-    echo "==> host layer: text intent model golden tests"
-    python3 -m unittest discover -s tools/text-intent-model/tests -t tools/text-intent-model
     (
         echo "==> host layer: P4 UART line protocol tests"
         local tmp
         tmp=$(mktemp -d)
         trap 'rm -rf -- "$tmp"' EXIT
         # The bare-metal app has no host Cargo test harness; compile only its pure parser.
-        rustc --edition=2024 --test apps/arceos/p4-model-demo/src/line.rs -o "$tmp/line-test"
+        rustc --edition=2024 --test apps/arceos/p4-io-demo/src/line.rs -o "$tmp/line-test"
         "$tmp/line-test"
     )
 }
 
 run_build() {
-    echo "==> build layer: ESP32-P4 model demo"
-    cargo xtask arceos build --preset qemu-riscv32 --package p4-model-demo \
+    echo "==> build layer: ESP32-P4 I/O demo"
+    cargo xtask arceos build --preset qemu-riscv32 --package p4-io-demo \
         --config os/arceos/configs/esp32p4.toml
 }
 

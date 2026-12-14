@@ -1,7 +1,7 @@
 //! Wake latency samples; UART output starts only after measurement.
 
 use ax_runtime::task::diagnostics::{wake_latency, wake_lock};
-use ax_std::{println, thread, time::Duration, vec};
+use ax_std::{thread, time::Duration, vec};
 
 use super::{WAKE_SAMPLES, ax_monotonic_time, now_ns, report_sorted};
 
@@ -62,13 +62,13 @@ pub(super) fn run() {
             switch_tail,
             resume,
         } = sample;
-        println!(
+        detail_println!(
             "WAKE_SAMPLE trace {} {deadline} {irq} {ready} {scheduler} {switch_tail} {resume}",
             i + 1
         );
     }
     for (i, late) in control.iter().enumerate() {
-        println!("WAKE_CONTROL {} {late}", i + 1);
+        detail_println!("WAKE_CONTROL {} {late}", i + 1);
     }
     for (i, (sample, locks)) in profiled.iter().copied().enumerate() {
         let WakeSample {
@@ -87,7 +87,7 @@ pub(super) fn run() {
             task_irq_max,
             hard_irq_max,
         } = locks;
-        println!(
+        detail_println!(
             "WAKE_LOCK {} {deadline} {irq} {ready} {scheduler} {switch_tail} {resume} {locks} \
              {contended} {wait_max} {hold_max} {task_irq_max} {hard_irq_max}",
             i + 1

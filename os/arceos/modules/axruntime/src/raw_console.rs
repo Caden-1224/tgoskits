@@ -23,13 +23,21 @@ use crate::{
     },
 };
 
-const RAW_RX_CAPACITY: usize = 4_096;
+// ESP32-P4 has a small direct-boot heap; 512 items cover a 115200-baud burst
+// while leaving room for the worker stack and per-task TLS.
+const RAW_RX_CAPACITY: usize = 512;
+/// Leave room for one maximum-size console line while the IRQ is masked.
+const RAW_RX_HEADROOM: usize = 160;
+/// The worker only waits for the fixed IRQ signal and fans out readiness.
+/// It does not parse input, so the full task stack would waste scarce P4 RAM.
+const RAW_CONSOLE_WORKER_STACK: usize = 6 * 1024;
 
 static RAW_INPUT: OnceLock<RuntimeResult<Arc<RawInputRuntime>>> = OnceLock::new();
 
 struct RawInputRuntime {
     available: RawSpinLock<Option<SpscConsumer<RxItem>>>,
     overflow: AtomicBool,
+    throttled: AtomicBool,
     progress: WaitQueue,
     poll_source: Arc<PollSet>,
     worker_signal: FixedIrqWorkerSignal,
@@ -87,10 +95,19 @@ fn init_raw_input() -> RuntimeResult<Arc<RawInputRuntime>> {
         return Err(RuntimeError::InvalidCpu { cpu: owner_cpu });
     }
     ax_hal::console::set_input_irq_enabled(false);
+    // The early console may have left bytes (including a reset break) in the
+    // device FIFO. Drop them before the IRQ becomes the sole reader.
+    let mut stale = [0u8; 64];
+    for _ in 0..(RAW_RX_CAPACITY / stale.len()) + 1 {
+        if ax_hal::console::read_bytes(&mut stale) == 0 {
+            break;
+        }
+    }
     let (mut producer, consumer) = crate::serial::spsc::channel(RAW_RX_CAPACITY);
     let runtime = Arc::new(RawInputRuntime {
         available: RawSpinLock::new(Some(consumer)),
         overflow: AtomicBool::new(false),
+        throttled: AtomicBool::new(false),
         progress: WaitQueue::new(),
         poll_source: Arc::new(PollSet::new()),
         worker_signal: FixedIrqWorkerSignal::new(),
@@ -124,7 +141,7 @@ fn init_raw_input() -> RuntimeResult<Arc<RawInputRuntime>> {
     }
     let worker_runtime = runtime.clone();
     if let Err(error) = crate::thread::builder(alloc::format!("raw-console-{owner_cpu}-rx"))
-        .stack_size(crate::thread::default_task_stack_size())
+        .stack_size(RAW_CONSOLE_WORKER_STACK)
         .affinity(affinity)
         .spawn(move || run_raw_input_worker(worker_runtime))
     {
@@ -168,10 +185,15 @@ fn handle_raw_input_irq(
 
     let mut published = false;
     if events.contains(ax_hal::console::ConsoleIrqEvent::OVERRUN) {
+        // Drop the overflow tail directly from the device FIFO so it is
+        // never left full while RX is throttled. One Overrun marker tells
+        // the consumer to discard its partial line.
+        let mut sink = [0u8; 64];
+        while ax_hal::console::read_bytes(&mut sink) > 0 {}
         published |= publish_rx_item(producer, runtime, RxItem::Overrun);
+    } else {
+        published |= drain_raw_input(producer, runtime, ax_hal::console::read_bytes);
     }
-
-    published |= drain_raw_input(producer, runtime, ax_hal::console::read_bytes);
 
     if published || runtime.overflow.load(Ordering::Acquire) {
         runtime.worker_signal.notify();
@@ -188,7 +210,15 @@ fn drain_raw_input(
     let mut bytes = [0u8; 64];
     let mut budget = RAW_RX_CAPACITY;
     while budget != 0 {
-        let limit = bytes.len().min(budget);
+        let room = producer.write_room();
+        if room < RAW_RX_HEADROOM {
+            // Keep the unread bytes in the device FIFO instead of dropping
+            // them. The consumer re-enables the source after making room.
+            runtime.throttled.store(true, Ordering::Release);
+            ax_hal::console::set_input_irq_enabled(false);
+            break;
+        }
+        let limit = bytes.len().min(budget).min(room);
         let count = read(&mut bytes[..limit]).min(limit);
         for &byte in &bytes[..count] {
             published |= publish_rx_item(
@@ -232,6 +262,16 @@ impl RawConsoleInput {
             .wait_until(|| ready() || self.has_pending());
     }
 
+    pub(crate) fn wait_readable_until_timeout(
+        &self,
+        timeout: core::time::Duration,
+        ready: impl Fn() -> bool,
+    ) -> bool {
+        self.runtime
+            .progress
+            .wait_timeout_until(timeout, || ready() || self.has_pending())
+    }
+
     pub(crate) fn try_read(&self, out: &mut [RxItem]) -> usize {
         if out.is_empty() {
             return 0;
@@ -244,6 +284,9 @@ impl RawConsoleInput {
         if let Some(consumer) = self.consumer.lock_irqsave().as_mut() {
             written += consumer.drain(&mut out[written..]);
         }
+        if self.runtime.throttled.swap(false, Ordering::AcqRel) {
+            ax_hal::console::set_input_irq_enabled(true);
+        }
         written
     }
 
@@ -255,6 +298,9 @@ impl RawConsoleInput {
         self.runtime.overflow.store(false, Ordering::Release);
         if let Some(consumer) = self.consumer.lock_irqsave().as_mut() {
             consumer.clear();
+        }
+        if self.runtime.throttled.swap(false, Ordering::AcqRel) {
+            ax_hal::console::set_input_irq_enabled(true);
         }
     }
 
@@ -316,6 +362,7 @@ mod tests {
         let runtime = Arc::new(RawInputRuntime {
             available: RawSpinLock::new(None),
             overflow: AtomicBool::new(false),
+            throttled: AtomicBool::new(false),
             progress: WaitQueue::new(),
             poll_source: Arc::new(PollSet::new()),
             worker_signal: FixedIrqWorkerSignal::new(),
@@ -344,12 +391,13 @@ mod tests {
     }
 
     #[test]
-    fn raw_irq_drain_has_a_fixed_per_interrupt_budget() {
+    fn raw_irq_drain_reserves_line_headroom() {
         let source_bytes = RAW_RX_CAPACITY + 64;
         let (mut producer, _consumer) = crate::serial::spsc::channel(source_bytes);
         let runtime = RawInputRuntime {
             available: RawSpinLock::new(None),
             overflow: AtomicBool::new(false),
+            throttled: AtomicBool::new(false),
             progress: WaitQueue::new(),
             poll_source: Arc::new(PollSet::new()),
             worker_signal: FixedIrqWorkerSignal::new(),
@@ -366,7 +414,65 @@ mod tests {
             count
         });
 
-        assert_eq!(drained, RAW_RX_CAPACITY);
-        assert_eq!(remaining, 64);
+        assert_eq!(drained + remaining, source_bytes);
+        assert!(drained < RAW_RX_CAPACITY);
+        assert!(producer.write_room() < RAW_RX_HEADROOM);
+    }
+
+    #[test]
+    fn raw_irq_drain_and_task_read_interleave_without_loss() {
+        let total = RAW_RX_CAPACITY + 128;
+        let (mut producer, consumer) = crate::serial::spsc::channel(RAW_RX_CAPACITY);
+        let runtime = Arc::new(RawInputRuntime {
+            available: RawSpinLock::new(None),
+            overflow: AtomicBool::new(false),
+            throttled: AtomicBool::new(false),
+            progress: WaitQueue::new(),
+            poll_source: Arc::new(PollSet::new()),
+            worker_signal: FixedIrqWorkerSignal::new(),
+            irq_handle: OnceLock::new(),
+        });
+        let input = RawConsoleInput {
+            consumer: RawSpinLock::new(Some(consumer)),
+            runtime: runtime.clone(),
+        };
+        let mut remaining = total;
+        let mut next = 0usize;
+        let mut read_back = 0usize;
+        let mut rounds = 0;
+
+        while remaining != 0 {
+            drain_raw_input(&mut producer, &runtime, |out| {
+                let count = out.len().min(remaining);
+                for (offset, byte) in out[..count].iter_mut().enumerate() {
+                    *byte = ((next + offset) % 251) as u8;
+                }
+                next += count;
+                remaining -= count;
+                count
+            });
+            assert!(input.has_pending());
+
+            let mut out = [RxItem::default(); 37];
+            loop {
+                let count = input.try_read(&mut out);
+                if count == 0 {
+                    break;
+                }
+                for item in &out[..count] {
+                    let RxItem::Byte { byte, flag } = *item else {
+                        panic!("unexpected overflow marker");
+                    };
+                    assert_eq!(flag, RxFlag::Normal);
+                    assert_eq!(byte, (read_back % 251) as u8);
+                    read_back += 1;
+                }
+            }
+            assert!(!input.has_pending());
+            rounds += 1;
+        }
+
+        assert_eq!(read_back, total);
+        assert!(rounds >= 2);
     }
 }

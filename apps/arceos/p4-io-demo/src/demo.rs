@@ -68,6 +68,20 @@ impl Live {
         }
     }
 
+    pub(super) fn next_timeout(&self, now: Duration) -> Option<Duration> {
+        let mut next = None;
+        if let Some((deadline, _, fired)) = &self.alarm
+            && !fired.load(Ordering::Acquire)
+        {
+            next = Some(deadline.saturating_sub(now).max(Duration::from_millis(1)));
+        }
+        if self.remaining != 0 {
+            let poll = Duration::from_millis(10);
+            next = Some(next.map_or(poll, |current| current.min(poll)));
+        }
+        next
+    }
+
     pub(super) fn poll(&mut self, now: Duration) {
         if let Some((deadline, previous, fired)) = &mut self.alarm {
             if fired.load(Ordering::Acquire) {

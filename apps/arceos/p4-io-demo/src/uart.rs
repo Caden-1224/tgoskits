@@ -1,11 +1,11 @@
-//! UART and wake-latency sampling run in separate FIFO tasks.
-
 use core::fmt;
 
+use ax_runtime::console::{RxFlag, RxItem};
+#[cfg(not(feature = "p4-static-ticker"))]
+use ax_std::string::String;
 use ax_std::{
     os::arceos::api::{modules::ax_hal::console, time::ax_monotonic_time},
     println,
-    string::String,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread::{self, SchedPolicy},
     time::Duration,
@@ -15,19 +15,19 @@ use super::line::{Command, LINE_LIMIT, Line};
 
 const UART_PRIORITY: u8 = 1;
 const TICKER_PRIORITY: u8 = 10;
+#[cfg(not(feature = "p4-static-ticker"))]
 const UART_TICKER_STACK_SIZE: usize = if cfg!(feature = "p4-freertos") {
-    6 * 1024
+    4 * 1024
 } else {
     8 * 1024
 };
 
-/// Predefined periodic wake interval and acceptance threshold.
 const TICK_PERIOD_MS: u64 = 10;
 const WAKE_SAMPLES: usize = 100;
 const WAKE_WARMUP: usize = 5;
 const MAX_WAKE_LATENCY_US: u64 = 15_000;
 
-#[cfg(feature = "smp")]
+#[cfg(all(feature = "smp", not(feature = "p4-static-ticker")))]
 fn spawn_uart_task(
     name: &str,
     stack_size: usize,
@@ -46,7 +46,7 @@ fn spawn_uart_task(
         .expect("spawn pinned uart task")
 }
 
-#[cfg(not(feature = "smp"))]
+#[cfg(all(not(feature = "smp"), not(feature = "p4-static-ticker")))]
 fn spawn_uart_task(
     name: &str,
     stack_size: usize,
@@ -61,8 +61,10 @@ fn spawn_uart_task(
         .expect("spawn uart task")
 }
 
-// At 115200 8N1 the 128-byte RX FIFO takes about 11 ms to fill.
-const RX_POLL_MS: u64 = if cfg!(feature = "p4-cumulative") {
+// Bounds housekeeping/reporting latency when no command deadline is active.
+const IDLE_WAIT_MS: u64 = 1_000;
+// Polling fallback cadence if taking the runtime input capability fails.
+const FALLBACK_POLL_MS: u64 = if cfg!(feature = "p4-cumulative") {
     2
 } else {
     5
@@ -93,7 +95,6 @@ impl WakeWindow {
     }
 
     fn record(&self, latency: Duration) {
-        // The ticker is the sole writer. Publish completion only after the last metric.
         let wakes = self.wakes.load(Ordering::Relaxed);
         if wakes >= WAKE_WARMUP + WAKE_SAMPLES {
             return;
@@ -121,6 +122,7 @@ impl WakeWindow {
     }
 }
 
+// Samples 10 ms deadline wake latency after the READY handshake.
 fn ticker() {
     let mut deadline = ax_monotonic_time();
     loop {
@@ -143,13 +145,31 @@ pub(super) fn start_ticker() {
     if TICKER_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
-    let handle = spawn_uart_task(
-        "uart-ticker",
-        UART_TICKER_STACK_SIZE,
-        TICKER_PRIORITY,
-        ticker,
-    );
-    core::mem::forget(handle);
+    #[cfg(feature = "p4-static-ticker")]
+    {
+        // The default image runs the FreeRTOS demo tasks and the IRQ console;
+        // the remaining heap cannot hold a second heap-backed task. The ticker
+        // is a leaf task, so give it the reserved static slot instead.
+        use ax_runtime::task::sched::{CpuId, RtPriority};
+        let handle = ax_runtime::thread::spawn_static(
+            "uart-ticker",
+            CpuId::new(0),
+            RtPriority::new(TICKER_PRIORITY).unwrap(),
+            ticker,
+        )
+        .expect("spawn static uart ticker");
+        core::mem::forget(handle);
+    }
+    #[cfg(not(feature = "p4-static-ticker"))]
+    {
+        let handle = spawn_uart_task(
+            "uart-ticker",
+            UART_TICKER_STACK_SIZE,
+            TICKER_PRIORITY,
+            ticker,
+        );
+        core::mem::forget(handle);
+    }
 }
 
 pub(super) fn serve() -> ! {
@@ -157,54 +177,106 @@ pub(super) fn serve() -> ! {
         priority: UART_PRIORITY,
     })
     .expect("set UART FIFO policy");
+    // Taking the unique input capability replaces the polling FIFO reader with
+    // the UART0 IRQ -> bounded queue -> task path. The ISR is the only reader.
+    let input = match ax_runtime::console::take_input() {
+        Ok(input) => Some(input),
+        Err(_) => {
+            println!("P4_UART_FALLBACK mode=polling");
+            // The IRQ path drains stale boot bytes during init; polling owns
+            // the FIFO directly and must do the same before READY.
+            let mut stale = [0u8; 128];
+            while console::read_bytes(&mut stale) != 0 {}
+            None
+        }
+    };
     let mut line = Line::new();
-    let mut rx = [0; 128];
-    // The terminal must wait for READY; do not treat boot-time bytes as a request.
-    let _ = console::read_bytes(&mut rx);
+    let mut rx = [RxItem::default(); 128];
     #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
     {
         let at_ns = axplat_esp32p4::boot_probe::boot_elapsed_ns();
         CONSOLE_READY_NS.store(at_ns, Ordering::Release);
         println!("P4_BOOT_PHASE phase=console_ready at_ns={at_ns}");
     }
-    if cfg!(feature = "p4-quiet-demo") {
-        println!("Serial console ready. Send help for commands. End each command with LF or CRLF.");
+    let transport = if input.is_some() {
+        "uart0-rx-irq"
     } else {
-        println!("P4_UART_READY line_limit={LINE_LIMIT} eol=LF_or_CRLF");
+        "polling-fallback"
+    };
+    if cfg!(feature = "p4-quiet-demo") {
+        println!(
+            "Serial console ready ({transport}). Send help for commands. End each command with LF \
+             or CRLF."
+        );
+    } else {
+        println!("P4_UART_READY line_limit={LINE_LIMIT} eol=LF_or_CRLF transport={transport}");
     }
-    start_ticker();
+    // Fast mode leaves the two FreeRTOS demo tasks resident; the P4 direct-boot
+    // heap cannot also hold the latency sampler. Full/default images do start it.
+    if !cfg!(feature = "p4-fast-demo") {
+        start_ticker();
+    }
 
     let mut idle_reported = false;
     let mut request_reported = false;
+    let mut discarding = false;
     #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
     let mut live = super::demo::Live::default();
     loop {
-        let n = console::read_bytes(&mut rx);
+        let now = ax_monotonic_time();
+        let n = match input.as_ref() {
+            Some(input) => input.try_read(&mut rx),
+            None => {
+                let mut byte = [0u8; 1];
+                let n = console::read_bytes(&mut byte);
+                if n != 0 {
+                    rx[0] = RxItem::Byte {
+                        byte: byte[0],
+                        flag: RxFlag::Normal,
+                    };
+                }
+                n
+            }
+        };
         if n != 0 {
-            // One outstanding line: timestamp the FIFO drain that yielded its LF.
-            let received = ax_monotonic_time();
+            // One IRQ drain can contain a complete line or only a fragment.
+            let received = now;
             RECEIVED_INPUT.store(true, Ordering::Relaxed);
-            for &byte in &rx[..n] {
-                if let Some(command) = line.push(byte) {
-                    #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
-                    match command {
-                        Command::Watch(n) => {
-                            live.watch(n);
+            for item in &rx[..n] {
+                match *item {
+                    RxItem::Byte { byte, .. } => {
+                        if resync_after_overflow(byte, &mut discarding) {
                             continue;
                         }
-                        Command::Alarm(seconds) => {
-                            live.alarm(ax_monotonic_time(), seconds);
-                            continue;
+                        if let Some(command) = line.push(byte) {
+                            #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
+                            match command {
+                                Command::Watch(n) => {
+                                    live.watch(n);
+                                    continue;
+                                }
+                                Command::Alarm(seconds) => {
+                                    live.alarm(ax_monotonic_time(), seconds);
+                                    continue;
+                                }
+                                Command::Demo("stop") => {
+                                    live.stop();
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                            IN_ECHO.store(matches!(command, Command::Echo(_)), Ordering::Relaxed);
+                            reply(command, received);
+                            IN_ECHO.store(false, Ordering::Relaxed);
                         }
-                        Command::Demo("stop") => {
-                            live.stop();
-                            continue;
-                        }
-                        _ => {}
                     }
-                    IN_ECHO.store(matches!(command, Command::Echo(_)), Ordering::Relaxed);
-                    reply(command, received);
-                    IN_ECHO.store(false, Ordering::Relaxed);
+                    RxItem::Overrun => {
+                        // Drop the partial line; the device FIFO tail was
+                        // already reset in the platform IRQ handler.
+                        line.reset();
+                        discarding = true;
+                        println!("P4_UART_RX_OVERFLOW discarded_partial_line");
+                    }
                 }
             }
         }
@@ -214,10 +286,31 @@ pub(super) fn serve() -> ! {
         }
         #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
         live.poll(ax_monotonic_time());
-        if n == 0 {
-            thread::sleep(Duration::from_millis(RX_POLL_MS));
+        #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
+        let timeout = live
+            .next_timeout(now)
+            .unwrap_or(Duration::from_millis(IDLE_WAIT_MS));
+        #[cfg(not(all(feature = "p4-quiet-demo", target_arch = "riscv32")))]
+        let timeout = Duration::from_millis(IDLE_WAIT_MS);
+        if let Some(input) = input.as_ref() {
+            input
+                .wait_event_until_timeout(None, timeout, || false)
+                .expect("wait for UART0 input");
+        } else if n == 0 {
+            thread::sleep(Duration::from_millis(FALLBACK_POLL_MS));
         }
     }
+}
+
+/// Overflow lost the start of a line; ignore its remainder until the next LF.
+fn resync_after_overflow(byte: u8, discarding: &mut bool) -> bool {
+    if !*discarding {
+        return false;
+    }
+    if byte == b'\n' {
+        *discarding = false;
+    }
+    true
 }
 
 fn respond(status: &str, detail: fmt::Arguments<'_>, received: Duration) {

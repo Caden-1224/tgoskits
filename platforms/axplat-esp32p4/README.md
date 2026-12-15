@@ -29,13 +29,13 @@ scripts/p4/hello.sh monitor COM5
 
 复测时重新运行 `monitor` 触发复位，确认单次 `P4_HELLO_OK`、无看门狗重启。检查直启路径时，还应确认串口无 ESP-IDF 二级 bootloader 日志。ROM 优先尝试 Flash `0x2000` 的普通启动头，因此直启镜像覆盖该头所在扇区；否则从 ESP-IDF 切回来仍可能启动旧镜像。
 
-## 启动分段、UART0 与运行期控制台（#49）
+## 启动分段、UART0 与运行期控制台（#49–#50）
 
-ArceOS 直启时，ROM/二级 bootloader 已完成 UART0 的引脚、时钟和 115200 8N1 配置；平台层不重新配置这些参数，只使用轮询 TX/RX。`_start` 先保持中断关闭、设置启动栈并清 `.bss`，不会在 SYSTIMER 启动前假装有板端时间戳。
+ArceOS 直启时，ROM/二级 bootloader 已完成 UART0 的引脚、时钟和 115200 8N1 配置；平台层不重新配置这些参数，保留轮询 TX 写入。`_start` 先保持中断关闭、设置启动栈并清 `.bss`，不会在 SYSTIMER 启动前假装有板端时间戳。
 
 `setup_timer_route` 启动 SYSTIMER UNIT0（40 MHz XTAL ÷ 2.5 = 16 MHz）后才建立板端时基。平台在三个位置记录该时基：UNIT0 启动、`init_early` 完成（含 `init_scheduler_clock`）、`init_later` 完成。应用据此输出 `P4_BOOT_PHASE phase=app_main|console_ready|first_help|self_check`；`wait_ns` 包含用户/终端发送延迟，主机端到端时间必须另测。ROM、加载器和 UNIT0 启动前的耗时不在该时基内，也不能用 `P4_PROBE=tick` 的 mcycle 校准替代。
 
-控制台就绪时只排空启动期间已进入 RX FIFO 的陈旧字节，然后开始接收命令。当前仍是单读者轮询控制台：不启用 UART0 RX 中断，不做运行期 reader handoff，不动态改波特率或引脚。`help`、`watch`、`timer`、`stop` 和 `status` 的职责在应用层；快速模式只跳过累计自检和 FreeRTOS 累计探针，不会把未跑项报告为通过。完整启动对照、命令和边界见 [#49 记录](../../project/evidence/p4-bsp/49/functional.md)。
+#50 将运行期 RX 接到中断：UART0 外设源 31 经 Interrupt Matrix `0x500d_607c` 路由到 CPU0 CLIC 线 17，平台 `ConsoleIf` 提供该 IRQ 并在 `handle_irq` 中对观察到的挂起位 W1C、处理 `RXFIFO_OVF` 的 FIFO 复位；SYSTIMER 线 16 和 MSIP 线 3 不变。`ax_runtime` 的 raw console 在关闭 RX IRQ 后排空启动残留，再由唯一 ISR 把字节搬进 512 项有界 SPSC 并唤醒任务；余量低于 160 项时节流保留设备 FIFO 字节，溢出以 `RxItem::Overrun` 交给应用丢弃残行。`take_input()` 失败时打印 `P4_UART_FALLBACK mode=polling` 并退回单读者轮询。`#49` 的早期 TX、启动分段与快速模式语义不变；`help`、`watch`、`timer`、`stop` 和 `status` 仍在应用任务层处理。启动对照见 [#49 记录](../../project/evidence/p4-bsp/49/functional.md)，中断接管、宿主测试、实板日志与边界见 [#50 记录](../../project/evidence/p4-bsp/50/concurrency.md)。
 
 2026-12-14 实板结果：最终快速镜像在 COM5 冷启动 5/5 成功，首次有效 `help` 回复中位数 5327.2 ms（#47 基线 93532.0 ms）；默认双核完整自检、单核完整自检和硬浮点 CGU=1 启动分别通过。注意存在一个布局敏感启动问题：多一个格式化参数构建出的 `54d1b31f...` 镜像会卡在启动阶段，已回退并保留[拒绝记录](../../project/evidence/p4-bsp/49/reproduction/rejected-54d1.md)，根因仍 open。
 
@@ -97,7 +97,7 @@ scripts/p4/hello.sh check COM5
 
 - **CPU1 入口**：[ESP-IDF `start_other_core()`](https://github.com/espressif/esp-idf/blob/c5e7775/components/esp_system/port/cpu_start.c) 先解除 CPU1 stall，再打开时钟、解除复位，最后以 [`ets_set_appcpu_boot_addr`](https://github.com/espressif/esp-idf/blob/c5e7775/components/esp_rom/esp32p4/ld/esp32p4.rom.ld)（`0x4fc000a8`）设置入口。[P4 `cpu_utility_ll.h`](https://github.com/espressif/esp-idf/blob/c5e7775/components/hal/esp32p4/include/hal/cpu_utility_ll.h) 用 PMU 的 `hpcore1_stall_code = 0xff` 解除 stall，并等待 `CORE1_CORESTALLED_ST` 清零。CPU0 为固定双核拓扑在 L2MEM 预留两份按模板对齐的 CPU-local 存储；候选启动栈分别为 16 KiB、8 KiB。CPU1 从内部 RAM 入口校验 `mhartid`，再进入 flash XIP 安装自己的 CLIC 向量、绑定已初始化的 CPU-local 区并交给 `rust_main_secondary()`。
 - **MSIP**：[ESP32-P4 TRM](https://www.espressif.com/sites/default/files/documentation/esp32-p4_technical_reference_manual_en.pdf) §2.8、§2.9.3：从发送核看，本核 CLINT MSIP 为 `0x2000_0000`，对端为 `0x2001_0000`，不是按绝对 hart ID 索引。写 bit 0 置位，接收核通过自己的 `clicintie[3]` 启用 CLIC 3；在公共 IRQ 分派前通过本核 MSIP 写零清源，并按设备与共享内存语义排序。不经外设中断矩阵；ESP-IDF `crosscore_int.c` 的 `FROM_CPU_INTRn` 是另一条路径。
-- **共享设备与原子操作**：候选对 [`rv32-m-atomic.rs`](../rv32-m-atomic.rs) 的 64 位操作同时关闭本核 MIE 和获取共享的 32 位原子锁。两核分别使用 SYSTIMER TARGET0、TARGET1；共享配置和 UNIT0 快照在同一 IRQ-save 锁下操作。轮询 UART 的 TX 写入和 RX 计数／读取分别串行化。
+- **共享设备与原子操作**：候选对 [`rv32-m-atomic.rs`](../rv32-m-atomic.rs) 的 64 位操作同时关闭本核 MIE 和获取共享的 32 位原子锁。两核分别使用 SYSTIMER TARGET0、TARGET1；共享配置和 UNIT0 快照在同一 IRQ-save 锁下操作。UART 轮询 TX 写入与 RX 中断搬运/读取分别串行化（#50）。
 
 ESP32-P4 v3.2 实板上，同一双核镜像通过 CLIC 对照、双向各 32 次 MSIP、跨 32 位进位的 20,000 次原子累加及屏蔽目标核定时器 IRQ 后的双向 FIFO 抢占，也通过既有 FIFO、NOHZ、性能、唤醒分析和当时的串口调度门禁。CPU0 的应用入口在启动初始化函数返回后才运行，以免保留启动帧挤占同一栈上的 M-mode IRQ 空间。单独的 `P4_SMP_OK` 不代替累计验收。
 

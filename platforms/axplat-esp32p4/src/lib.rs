@@ -3,6 +3,8 @@
 #![cfg(target_arch = "riscv32")]
 
 mod clic;
+#[cfg(feature = "arceos")]
+mod console_irq;
 
 use core::{hint::spin_loop, ptr::without_provenance_mut};
 

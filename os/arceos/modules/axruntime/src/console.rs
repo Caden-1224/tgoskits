@@ -15,7 +15,7 @@ use ax_lazyinit::OnceLock;
 use ax_sync::Mutex;
 use axpoll_set::PollSet;
 
-pub use crate::serial::RxItem;
+pub use crate::serial::{RxFlag, RxItem};
 use crate::{
     RuntimeError, RuntimeResult,
     raw_console::RawConsoleInput,
@@ -430,6 +430,29 @@ impl TaskConsoleInput {
                 }
                 inner.wait_readable_until(ready);
                 Ok(())
+            }
+        }
+    }
+
+    /// Like [`Self::wait_event_until`], but also returns at a relative deadline.
+    ///
+    /// Returns `true` when the timeout won and `false` when the condition or RX
+    /// won. The predicate must remain safe to run repeatedly.
+    pub fn wait_event_until_timeout(
+        &self,
+        logs: Option<&ConsoleLogSubscription>,
+        timeout: core::time::Duration,
+        ready: impl Fn() -> bool,
+    ) -> RuntimeResult<bool> {
+        match &self.inner {
+            TaskConsoleInputInner::Runtime(inner) => {
+                inner.wait_console_event_until_timeout(logs.map(|logs| &logs.inner), timeout, ready)
+            }
+            TaskConsoleInputInner::RawHal(inner) => {
+                if logs.is_some() {
+                    return Err(RuntimeError::OperationNotSupported);
+                }
+                Ok(inner.wait_readable_until_timeout(timeout, ready))
             }
         }
     }

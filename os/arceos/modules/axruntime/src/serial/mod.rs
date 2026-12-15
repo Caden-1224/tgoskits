@@ -910,6 +910,29 @@ impl SerialRxSubscription {
         self.shared.ensure_started()
     }
 
+    pub(crate) fn wait_console_event_until_timeout(
+        &self,
+        logs: Option<&SerialLogSubscription>,
+        timeout: core::time::Duration,
+        ready: impl Fn() -> bool,
+    ) -> RuntimeResult<bool> {
+        if logs.is_some_and(|logs| !Arc::ptr_eq(&self.shared, &logs.shared)) {
+            return Err(RuntimeError::OperationNotSupported);
+        }
+        self.shared.ensure_started()?;
+        let timed_out = self
+            .shared
+            .console_progress
+            .wait_timeout_until(timeout, || {
+                ready()
+                    || self.has_pending()
+                    || logs.is_some_and(SerialLogSubscription::has_pending)
+                    || !self.shared.started()
+            });
+        self.shared.ensure_started()?;
+        Ok(timed_out)
+    }
+
     pub fn drain(&self, out: &mut [RxItem]) -> usize {
         let count = self
             .consumer

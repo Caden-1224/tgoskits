@@ -22,8 +22,7 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 第一条命令复位、采集启动日志并验证交互（必须退出成功并输出 `P4_UART_OK`）；
 第二条命令离线检查该日志，不能代替第一条。镜像先执行 [CLIC 两源嵌套与阈值对照](../../../platforms/axplat-esp32p4/CLIC-NESTED-PROBE.md)，再恢复 ArceOS 的陷阱入口，不为运行时驱动开启嵌套。其后依次验证双核在线、双向 IPI、跨核原子累加、屏蔽目标核定时器 IRQ 时的双向 FIFO 抢占、[静态任务池](#静态任务池)，以及原有 FIFO/定时器、NOHZ/RR/提前通知、
 [软件定时器](#软件定时器)、任务上下文 Queue/Semaphore/EventGroup/TaskNotification、紧凑优先级、常规性能和唤醒剖析，
-最后进入 UART。累计版 UART 空闲轮询为 2 ms；10 ms 采样周期、15 ms 门槛、
-空闲与回显各取 100 个样本。用构建配置、镜像哈希和原始日志记录验收。
+最后进入 UART。`#50` 后默认镜像的 RX 由 UART0 中断经平台 IRQ → `ax_runtime` 有界缓冲 → 任务唤醒处理；平台控制台 READY 标记 `transport=uart0-rx-irq`，仅当 `take_input()` 失败时回退 2/5 ms 轮询并标记 `P4_UART_FALLBACK mode=polling`。10 ms 采样周期、15 ms 门槛、空闲与回显各取 100 个样本；快速镜像跳过独立 ticker，保留 FreeRTOS blinky 任务。用构建配置、镜像哈希和原始日志记录验收；中断路径、溢出恢复和边界见[#50 记录](../../../project/evidence/p4-bsp/50/concurrency.md)。
 
 仅回归 CPU0 时，用 `scripts/p4/build-cumulative.sh --single-core` 生成
 `target/p4/cumulative/p4-cumulative.bin`，用 `scripts/p4/check-cumulative.sh --single-core cumulative-serial.log`

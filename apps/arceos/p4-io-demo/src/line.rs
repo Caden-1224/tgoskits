@@ -54,6 +54,12 @@ impl Line {
         None
     }
 
+    pub(crate) fn reset(&mut self) {
+        self.len = 0;
+        self.pending_cr = false;
+        self.overlong = false;
+    }
+
     fn append(&mut self, byte: u8) {
         if self.len == self.bytes.len() {
             self.overlong = true;
@@ -129,6 +135,22 @@ mod tests {
         assert_eq!(parse(b"stop"), Command::Demo("stop"));
         for invalid in ["watch 0", "watch 11", "timer 61", "timer -1", "timer 3 x"] {
             assert!(matches!(parse(invalid.as_bytes()), Command::Error(_)));
+        }
+    }
+
+    #[test]
+    fn overflow_reset_recovers_on_the_next_complete_line() {
+        let mut line = Line::new();
+        for &byte in b"echo partial" {
+            assert_eq!(line.push(byte), None);
+        }
+        line.reset();
+        for &byte in b"help\r\n" {
+            if byte == b'\n' {
+                assert_eq!(line.push(byte), Some(Command::Help));
+            } else {
+                assert_eq!(line.push(byte), None);
+            }
         }
     }
 

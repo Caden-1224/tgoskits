@@ -17,7 +17,7 @@ const UART_PRIORITY: u8 = 1;
 const TICKER_PRIORITY: u8 = 10;
 #[cfg(not(feature = "p4-static-ticker"))]
 const UART_TICKER_STACK_SIZE: usize = if cfg!(feature = "p4-freertos") {
-    4 * 1024
+    6 * 1024
 } else {
     8 * 1024
 };
@@ -147,7 +147,7 @@ pub(super) fn start_ticker() {
     }
     #[cfg(feature = "p4-static-ticker")]
     {
-        // The default image runs the FreeRTOS demo tasks and the IRQ console;
+        // The SMP default image runs the FreeRTOS demo tasks and the IRQ console;
         // the remaining heap cannot hold a second heap-backed task. The ticker
         // is a leaf task, so give it the reserved static slot instead.
         use ax_runtime::task::sched::{CpuId, RtPriority};

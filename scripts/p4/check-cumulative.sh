@@ -159,7 +159,7 @@ function clic_histogram(line, min, max, sections, bounds, counts, n, i, sum, fir
     }
     if ($1 ~ /^RV32F_/ && (!rv32f || step != stage["P4_CUMULATIVE_START"])) bad = 1
     if ($1 == "RV32_NOHZ_LATENCY_OK") nohz++
-    if ($1 == "P4_UART_READY" && (step != n-1 || ++ready != 1 || $0 != "P4_UART_READY line_limit=128 eol=LF_or_CRLF")) bad = 1
+    if ($1 == "P4_UART_READY" && (step != n-1 || ++ready != 1 || $0 !~ /^P4_UART_READY line_limit=128 eol=LF_or_CRLF( transport=uart0-rx-irq)?$/)) bad = 1
     if ($1 == "P4_UART_OK" && ($2 !~ /^exact_boundary_requests=[1-9][0-9]*$/ || uart["mode=requests"] != 1)) bad = 1
     if ($1 == "UART_SCHED") {
         if (ready != 1 || step != n-1 || ($2 == "mode=requests" && uart["mode=idle"] != 1)) bad = 1

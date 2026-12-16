@@ -71,3 +71,7 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 ## 单板实时性对照模式（#51，待签收）
 
 `scripts/p4/build-cumulative.sh --uart-bench-irq` 与 `--uart-bench-poll` 在 `p4-fast-demo` 基础上分别构建中断/轮询 bench 镜像：不跑累计自检或 blinky，保留固定在 CPU0、优先级 1 的 UART 任务和同核同优先级观测任务；每组 10 ms 绝对周期、1000 个释放点，样本只存静态内存，收到 `bench report` 后输出 `P4_BENCH_REPORT` / `P4_BENCH_RX`。轮询模式每 2 ms 读 UART0 并用平台溢出探针报告 `RxItem::Overrun`；中断模式复用 `take_input()`。主机脚本 `scripts/p4/uart-bench-check.ps1` 回放空闲、450 条 20 ms 匀速编号命令、400 条单次突发 + 20 条顺序恢复，并单独输出主机往返（不是 IRQ 时延）和超时计数。结果、边界、#49 启动对照及 #23/#41 链接见 [#51 记录](../../../project/evidence/p4-bsp/51/performance.md)。该模式只测 UART0+SYSTIMER，不替代默认累计镜像或其他外设验收；构建入口见 `scripts/p4/build-cumulative.sh` 与 `scripts/p4/uart-bench-check.ps1`。
+
+## 干净复现与五分钟演示（#53，待签收）
+
+从交付提交 `a3842ba0ea09b3e76d4288189798c3512fd8cc1c` 新建 checkout 的宿主/QEMU 回归、六镜像哈希、默认/单核/硬浮点与快速镜像实板日志、#51 poll/IRQ 复验和失败边界见 [复现记录](../../../project/evidence/p4-bsp/53/reproduction/README.md)。五分钟演示材料为 [PPT](../../../project/demo/p4-io-demo.pptx)、[视频](../../../project/demo/p4-io-demo.mp4) 和 [演示操作说明](../../../project/demo/README.md)；视频与 PPT 是明确标注的原始日志回放，不是现场录屏，不替代累计验收或人工签收。快速/bench 镜像不替代默认累计镜像验收，人工签收与 #33/#55/#60 边界仍单列。

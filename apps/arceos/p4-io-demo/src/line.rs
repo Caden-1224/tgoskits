@@ -11,6 +11,8 @@ pub(crate) enum Command<'a> {
     Watch(u8),
     #[cfg(feature = "p4-quiet-demo")]
     Alarm(u8),
+    #[cfg(feature = "p4-uart-bench")]
+    Bench(&'a str),
     Echo(&'a str),
     Error(&'static str),
 }
@@ -96,6 +98,10 @@ fn parse(bytes: &[u8]) -> Command<'_> {
             Ok(n @ 1..=60) => Command::Alarm(n),
             _ => Command::Error("USE timer 1..60"),
         },
+        #[cfg(feature = "p4-uart-bench")]
+        ("bench", "") => Command::Error("USE_BENCH_START_OR_REPORT"),
+        #[cfg(feature = "p4-uart-bench")]
+        ("bench", arg) => Command::Bench(arg),
         ("echo", "") => Command::Error("EMPTY_ECHO"),
         ("echo", text) => Command::Echo(text),
         _ => Command::Error("UNKNOWN_COMMAND"),
@@ -173,5 +179,14 @@ mod tests {
             }
             assert_eq!(line.push(b'\n'), Some(Command::Help));
         }
+    }
+    #[cfg(feature = "p4-uart-bench")]
+    #[test]
+    fn bench_commands_keep_start_and_report_arguments() {
+        assert_eq!(parse(b"bench start idle"), Command::Bench("start idle"));
+        assert_eq!(parse(b"bench start steady"), Command::Bench("start steady"));
+        assert_eq!(parse(b"bench start burst"), Command::Bench("start burst"));
+        assert_eq!(parse(b"bench report"), Command::Bench("report"));
+        assert_eq!(parse(b"bench"), Command::Error("USE_BENCH_START_OR_REPORT"));
     }
 }

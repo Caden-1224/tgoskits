@@ -13,6 +13,8 @@ macro_rules! boot_detail {
     };
 }
 
+#[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
+mod bench;
 #[cfg(all(
     target_arch = "riscv32",
     feature = "p4-cumulative",
@@ -163,6 +165,7 @@ pub extern "C" fn main() {
     ))]
     {
         println!("P4_BOOT_PHASE phase=self_check result=skipped");
+        #[cfg(not(feature = "p4-uart-bench"))]
         freertos_probe::run_blinky_only();
     }
     #[cfg(all(target_arch = "riscv32", feature = "p4-quiet-demo"))]

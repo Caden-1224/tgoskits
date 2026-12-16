@@ -11,6 +11,16 @@ case "$#:${1:-}" in
     1:--single-core) target=(); features+=,p4-freertos ;;
     1:--demo) name+=-smp-demo; target=(--smp 2); features+=,p4-quiet-demo ;;
     1:--fast-demo) name+=-smp-fast-demo; target=(--smp 2); features+=,p4-quiet-demo,p4-fast-demo ;;
+    1:--uart-bench-irq)
+        name+=-smp-uart-bench-irq
+        target=(--smp 2)
+        features+=,p4-quiet-demo,p4-uart-bench
+        ;;
+    1:--uart-bench-poll)
+        name+=-smp-uart-bench-poll
+        target=(--smp 2)
+        features+=,p4-quiet-demo,p4-uart-bench-poll
+        ;;
     1:--hard-float)
         name+=-smp-rv32f
         triple=riscv32imafc-unknown-none-elf
@@ -18,7 +28,7 @@ case "$#:${1:-}" in
         preset=()
         target=(--smp 2 --target "$triple")
         ;;
-    *) echo 'Usage: build-cumulative.sh [--smp | --single-core | --hard-float | --demo | --fast-demo]' >&2; exit 2 ;;
+    *) echo 'Usage: build-cumulative.sh [--smp | --single-core | --hard-float | --demo | --fast-demo | --uart-bench-irq | --uart-bench-poll]' >&2; exit 2 ;;
 esac
 output="$PWD/target/p4/${name#p4-}"
 mkdir -p "$output"

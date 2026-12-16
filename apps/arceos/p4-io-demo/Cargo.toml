@@ -14,6 +14,9 @@ p4-static-ticker = ["arceos-bare", "ax-runtime/static-task-pool"]
 p4-quiet-demo = ["p4-freertos", "qemu-rv32-sched/quiet-demo", "rtos-perf/quiet-demo", "axplat-esp32p4/quiet-demo", "dep:ax-runtime", "ax-runtime/quiet-demo"]
 # Interactive-first demo: skip cumulative self-checks, keep the C blinky tasks.
 p4-fast-demo = ["p4-quiet-demo"]
+# #51 paired UART receiver baselines on one image recipe; no blinky background.
+p4-uart-bench = ["p4-fast-demo", "dep:ax-runtime"]
+p4-uart-bench-poll = ["p4-uart-bench"]
 rv32f-probe = ["p4-cumulative", "qemu-rv32-sched/rv32f-probe"]
 smp = ["p4-cumulative", "ax-std/smp", "ax-std/ipi", "dep:ax-runtime", "ax-runtime/static-task-pool", "dep:ax-ipi"]
 
@@ -35,6 +38,18 @@ env = { SMP = "2" }
 [[package.metadata.clippy.configurations]]
 name = "esp32p4-fast-demo"
 features = ["p4-fast-demo", "smp"]
+target = "riscv32imac-unknown-none-elf"
+env = { SMP = "2" }
+
+[[package.metadata.clippy.configurations]]
+name = "esp32p4-uart-bench-irq"
+features = ["p4-uart-bench", "smp"]
+target = "riscv32imac-unknown-none-elf"
+env = { SMP = "2" }
+
+[[package.metadata.clippy.configurations]]
+name = "esp32p4-uart-bench-poll"
+features = ["p4-uart-bench-poll", "smp"]
 target = "riscv32imac-unknown-none-elf"
 env = { SMP = "2" }
 

@@ -66,3 +66,8 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 `scripts/p4/build-cumulative.sh --demo` 构建交互演示版，仍执行启动自检。等 `Serial console ready` 后输入 `help`，可用 `status`、`freertos`、`watch 5`、`timer 3`、`stop`、`timing` 等命令。该版本不输出完整验收记录，不能替代默认镜像。
 
 `scripts/p4/build-cumulative.sh --fast-demo`（#49）构建快速交互镜像：启动后直接进入控制台，跳过累计自检和 FreeRTOS 累计探针，保留 C blinky 的队列收发。串口先输出 `P4_BOOT_PHASE`，`status` 对未跑项显示 `NOT RUN`，`watch`、`timer <秒>`、`stop` 仍实际执行。它只用于启动到首次 `help` 的对照，**不能用于累计验收或签收**；完整冷启动步骤、镜像哈希和边界见[#49 记录](../../../project/evidence/p4-bsp/49/functional.md)。
+
+
+## 单板实时性对照模式（#51，待签收）
+
+`scripts/p4/build-cumulative.sh --uart-bench-irq` 与 `--uart-bench-poll` 在 `p4-fast-demo` 基础上分别构建中断/轮询 bench 镜像：不跑累计自检或 blinky，保留固定在 CPU0、优先级 1 的 UART 任务和同核同优先级观测任务；每组 10 ms 绝对周期、1000 个释放点，样本只存静态内存，收到 `bench report` 后输出 `P4_BENCH_REPORT` / `P4_BENCH_RX`。轮询模式每 2 ms 读 UART0 并用平台溢出探针报告 `RxItem::Overrun`；中断模式复用 `take_input()`。主机脚本 `scripts/p4/uart-bench-check.ps1` 回放空闲、450 条 20 ms 匀速编号命令、400 条单次突发 + 20 条顺序恢复，并单独输出主机往返（不是 IRQ 时延）和超时计数。结果、边界、#49 启动对照及 #23/#41 链接见 [#51 记录](../../../project/evidence/p4-bsp/51/performance.md)。该模式只测 UART0+SYSTIMER，不替代默认累计镜像或其他外设验收；构建入口见 `scripts/p4/build-cumulative.sh` 与 `scripts/p4/uart-bench-check.ps1`。

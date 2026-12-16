@@ -179,6 +179,17 @@ pub(super) fn serve() -> ! {
     .expect("set UART FIFO policy");
     // Taking the unique input capability replaces the polling FIFO reader with
     // the UART0 IRQ -> bounded queue -> task path. The ISR is the only reader.
+    #[cfg(all(feature = "p4-uart-bench-poll", target_arch = "riscv32"))]
+    let input: Option<ax_runtime::console::TaskConsoleInput> = {
+        // Boot ROM/bootloader console bytes can remain in the device FIFO.
+        // Drain them before READY so they cannot prefix the first command.
+        let mut stale = [0u8; 128];
+        while console::read_bytes(&mut stale) != 0 {}
+        let _ = axplat_esp32p4::poll_rx_overflow();
+        while console::read_bytes(&mut stale) != 0 {}
+        None
+    };
+    #[cfg(not(all(feature = "p4-uart-bench-poll", target_arch = "riscv32")))]
     let input = match ax_runtime::console::take_input() {
         Ok(input) => Some(input),
         Err(_) => {
@@ -198,7 +209,9 @@ pub(super) fn serve() -> ! {
         CONSOLE_READY_NS.store(at_ns, Ordering::Release);
         println!("P4_BOOT_PHASE phase=console_ready at_ns={at_ns}");
     }
-    let transport = if input.is_some() {
+    let transport = if cfg!(feature = "p4-uart-bench-poll") {
+        "uart0-poll"
+    } else if input.is_some() {
         "uart0-rx-irq"
     } else {
         "polling-fallback"
@@ -216,6 +229,28 @@ pub(super) fn serve() -> ! {
     if !cfg!(feature = "p4-fast-demo") {
         start_ticker();
     }
+    #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
+    {
+        use ax_runtime::task::{
+            sched::{CpuId, CpuSet},
+            thread::current::set_current_thread_affinity,
+        };
+        let mut affinity = CpuSet::empty(ax_runtime::CPU_CAPACITY);
+        assert!(affinity.insert(CpuId::new(0)));
+        set_current_thread_affinity(affinity).expect("pin UART task to CPU0");
+        let mode = if cfg!(feature = "p4-uart-bench-poll") {
+            "poll"
+        } else {
+            "irq"
+        };
+        super::bench::init();
+        println!(
+            "P4_UART_BENCH_READY mode={mode} transport={transport} cpu={} task_priority={} \
+             rx_poll_ms={FALLBACK_POLL_MS} other_core_load=idle",
+            ax_runtime::hal::percpu::this_cpu_id(),
+            UART_PRIORITY,
+        );
+    }
 
     let mut idle_reported = false;
     let mut request_reported = false;
@@ -227,6 +262,10 @@ pub(super) fn serve() -> ! {
         let n = match input.as_ref() {
             Some(input) => input.try_read(&mut rx),
             None => {
+                #[cfg(all(feature = "p4-uart-bench-poll", target_arch = "riscv32"))]
+                if axplat_esp32p4::poll_rx_overflow() {
+                    note_overflow(&mut line, &mut discarding);
+                }
                 let mut byte = [0u8; 1];
                 let n = console::read_bytes(&mut byte);
                 if n != 0 {
@@ -245,6 +284,8 @@ pub(super) fn serve() -> ! {
             for item in &rx[..n] {
                 match *item {
                     RxItem::Byte { byte, .. } => {
+                        #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
+                        super::bench::count_rx_byte();
                         if resync_after_overflow(byte, &mut discarding) {
                             continue;
                         }
@@ -270,13 +311,7 @@ pub(super) fn serve() -> ! {
                             IN_ECHO.store(false, Ordering::Relaxed);
                         }
                     }
-                    RxItem::Overrun => {
-                        // Drop the partial line; the device FIFO tail was
-                        // already reset in the platform IRQ handler.
-                        line.reset();
-                        discarding = true;
-                        println!("P4_UART_RX_OVERFLOW discarded_partial_line");
-                    }
+                    RxItem::Overrun => note_overflow(&mut line, &mut discarding),
                 }
             }
         }
@@ -302,18 +337,30 @@ pub(super) fn serve() -> ! {
     }
 }
 
+/// Drop the partial line; the device FIFO tail was already reset by the
+/// platform IRQ handler (or polling overflow probe).
+fn note_overflow(line: &mut Line, discarding: &mut bool) {
+    line.reset();
+    *discarding = true;
+    #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
+    super::bench::count_overflow();
+    println!("P4_UART_RX_OVERFLOW discarded_partial_line");
+}
+
 /// Overflow lost the start of a line; ignore its remainder until the next LF.
 fn resync_after_overflow(byte: u8, discarding: &mut bool) -> bool {
     if !*discarding {
         return false;
     }
+    #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
+    super::bench::count_discarded_byte();
     if byte == b'\n' {
         *discarding = false;
     }
     true
 }
 
-fn respond(status: &str, detail: fmt::Arguments<'_>, received: Duration) {
+pub(super) fn respond(status: &str, detail: fmt::Arguments<'_>, received: Duration) {
     // This demo is the only console writer.
     // Time the first byte handed to TX, not the transmission of the full reply.
     console::write_bytes(&status.as_bytes()[..1]);
@@ -357,8 +404,16 @@ fn reply(command: Command<'_>, received: Duration) {
         Command::Watch(_) | Command::Alarm(_) => {
             respond("ERR ", format_args!("P4_REQUIRED"), received)
         }
+        #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
+        Command::Bench(arg) => super::bench::handle(arg, received),
+        #[cfg(all(feature = "p4-uart-bench", not(target_arch = "riscv32")))]
+        Command::Bench(_) => respond("ERR ", format_args!("P4_REQUIRED"), received),
         Command::Error(reason) => respond("ERR ", format_args!("{reason}"), received),
-        Command::Echo(text) => respond("OK ", format_args!("echo={text}"), received),
+        Command::Echo(text) => {
+            #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
+            super::bench::count_echo_ok();
+            respond("OK ", format_args!("echo={text}"), received)
+        }
     }
 }
 

@@ -14,6 +14,7 @@ pub(crate) const UART_IRQ: usize = 17;
 
 const UART_SOURCE: u32 = 31;
 const UART_ROUTE_CORE0: usize = 0x500d_6000 + 4 * UART_SOURCE as usize; // CORE0_UART0_INTR_MAP_REG
+const INT_RAW: usize = UART0 + 0x04;
 const INT_ST: usize = UART0 + 0x08;
 const INT_ENA: usize = UART0 + 0x0c;
 const INT_CLR: usize = UART0 + 0x10;
@@ -42,7 +43,10 @@ pub(crate) fn route() {
 
 pub(crate) fn enable() {
     route();
-    write_reg(INT_CLR, RX_EVENTS);
+    // Do not clear pending RX status here: a FIFO overflow that happened while
+    // the source was throttled (INT_ENA off) must reach handle_irq(), where it
+    // triggers the RX FIFO reset. Initialization disables the source first,
+    // which clears any earlier pending events.
     let conf1 = read_reg(CONF1);
     write_reg(CONF1, (conf1 & !0xff) | FIFO_FULL_THRESHOLD);
     let tout = read_reg(TOUT_CONF);
@@ -78,16 +82,31 @@ pub(crate) fn handle_irq() -> ConsoleIrqEvent {
     // caller. INT_CLR is write-one-to-clear.
     write_reg(INT_CLR, status);
     if status & RXFIFO_OVF != 0 {
-        // An overflow leaves the RX FIFO pointer inconsistent: later bytes are
-        // counted but read back as stale FIFO data. Reset the receive FIFO and
-        // commit the change through REG_UPDATE before accepting new bytes.
-        write_reg(CONF0, read_reg(CONF0) | RXFIFO_RST);
-        sync_regs();
-        write_reg(CONF0, read_reg(CONF0) & !RXFIFO_RST);
-        sync_regs();
+        reset_rx_fifo();
     }
 
     events_for_status(status)
+}
+
+fn reset_rx_fifo() {
+    // An overflow leaves the RX FIFO pointer inconsistent: later bytes are
+    // counted but read back as stale FIFO data. Reset the receive FIFO and
+    // commit the change through REG_UPDATE before accepting new bytes.
+    write_reg(CONF0, read_reg(CONF0) | RXFIFO_RST);
+    sync_regs();
+    write_reg(CONF0, read_reg(CONF0) & !RXFIFO_RST);
+    sync_regs();
+}
+
+/// Polling-mode overrun probe: the platform owns the register while the app
+/// only sees a boolean. The receive path keeps the same FIFO reset as IRQ mode.
+pub(crate) fn poll_overflow() -> bool {
+    if read_reg(INT_RAW) & RXFIFO_OVF == 0 {
+        return false;
+    }
+    write_reg(INT_CLR, RX_EVENTS);
+    reset_rx_fifo();
+    true
 }
 
 fn events_for_status(status: u32) -> ConsoleIrqEvent {

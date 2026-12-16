@@ -62,6 +62,13 @@ fn write_reg(addr: usize, value: u32) {
 #[cfg(all(target_arch = "riscv32", feature = "smp"))]
 pub use smp::msip_ack_count;
 
+/// Poll and acknowledge a latched UART0 receive overflow for the polling
+/// console baseline. IRQ-mode console reports overflow through `handle_irq`.
+#[cfg(feature = "arceos")]
+pub fn poll_rx_overflow() -> bool {
+    console_irq::poll_overflow()
+}
+
 /// Print to the polling UART0 TX console configured by the bootloader.
 pub fn write_bytes(mut bytes: &[u8]) {
     // Drop the device lock and restore MIE between FIFO fills. Waiting for

@@ -4,28 +4,34 @@
 //! image after the scheduling checks, before the UART console starts.
 
 use core::ffi::{CStr, c_char};
-#[cfg(feature = "p4-quiet-demo")]
+#[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use ax_std::{println, thread, time::Duration};
+use ax_std::println;
+#[cfg(not(feature = "p4-uart-bench"))]
+use ax_std::{thread, time::Duration};
 
-#[cfg(feature = "p4-quiet-demo")]
+#[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
 static BLINKS: AtomicUsize = AtomicUsize::new(0);
-#[cfg(feature = "p4-quiet-demo")]
+#[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
 static BLINKY_STARTED: AtomicBool = AtomicBool::new(false);
+#[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
+static LIVE_QUIET: AtomicBool = AtomicBool::new(false);
 
-#[cfg(feature = "p4-quiet-demo")]
+#[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
 pub(super) fn blinks() -> usize {
     BLINKS.load(Ordering::Relaxed)
 }
 
-#[cfg(feature = "p4-quiet-demo")]
+#[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
 pub(super) fn blinky_started() -> bool {
     BLINKY_STARTED.load(Ordering::Relaxed)
 }
 
+#[cfg(not(feature = "p4-uart-bench"))]
 const CONTEXT_STACK_BYTES: u32 = freertos_shim::MIN_TASK_STACK_BYTES as u32;
 
+#[cfg(not(feature = "p4-uart-bench"))]
 unsafe extern "C" {
     fn main_blinky();
     fn freertos_probe_boundaries();
@@ -37,12 +43,11 @@ unsafe extern "C" {
     fn freertos_shim_last_task_error() -> i32;
     #[cfg(feature = "smp")]
     fn freertos_shim_set_default_cpu(cpu: u32);
-    #[cfg(not(feature = "p4-quiet-demo"))]
-    fn freertos_p4_set_quiet(quiet: i32);
 }
 
 /// Probe completion precedes thread exit. Require two empty passes and
 /// yield to the background consumer if it already owns the queue.
+#[cfg(not(feature = "p4-uart-bench"))]
 fn drain_exited_c_tasks() {
     let mut empty = false;
     for _ in 0..100 {
@@ -62,6 +67,7 @@ fn drain_exited_c_tasks() {
     panic!("C task reap did not settle");
 }
 
+#[cfg(not(feature = "p4-uart-bench"))]
 pub fn run() -> bool {
     boot_detail!("P4_FREERTOS_START");
     // Joined benchmark tasks can leave their stacks queued for deferred reclamation.
@@ -114,6 +120,8 @@ pub fn run() -> bool {
     unsafe {
         main_blinky();
     }
+    #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
+    BLINKY_STARTED.store(true, Ordering::Relaxed);
     // main_blinky returns after creating its two tasks; observe two 1 s cycles.
     thread::sleep(Duration::from_millis(2500));
     // SAFETY: these functions only read shim-local counters.
@@ -131,32 +139,12 @@ pub fn run() -> bool {
     } else {
         println!("P4_FREERTOS_FAILED");
     }
-    // Blinky's two tasks are intentionally infinite. Silence their remaining
-    // cycles so the UART stage sees only command replies.
-    #[cfg(not(feature = "p4-quiet-demo"))]
-    unsafe {
-        freertos_p4_set_quiet(1)
-    };
+    // Blinky's two tasks are intentionally infinite. Keep counting received
+    // messages in the console hook, but stop printing their boot trace once
+    // the interactive console owns UART0.
+    #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
+    LIVE_QUIET.store(true, Ordering::Release);
     passed
-}
-
-/// Starts only the endless C demo tasks for the interactive fast mode.
-///
-/// The cumulative FreeRTOS probes did not run, so this publishes no
-/// `P4_FREERTOS_OK` acceptance marker.
-#[cfg(feature = "p4-fast-demo")]
-pub fn run_blinky_only() {
-    #[cfg(feature = "smp")]
-    // SAFETY: called on CPU0 before the UART task starts.
-    unsafe {
-        freertos_shim_set_default_cpu(0)
-    };
-    // SAFETY: the upstream demo is compiled into this image.
-    unsafe {
-        main_blinky();
-    }
-    #[cfg(feature = "p4-quiet-demo")]
-    BLINKY_STARTED.store(true, Ordering::Release);
 }
 
 #[unsafe(no_mangle)]
@@ -167,13 +155,18 @@ pub extern "C" fn freertos_p4_console_line(line: *const c_char) {
     // SAFETY: C support passes a NUL-terminated static or stack buffer.
     let line = unsafe { CStr::from_ptr(line) };
     let line = line.to_str().unwrap_or("<non-utf8>");
-    #[cfg(feature = "p4-quiet-demo")]
+    #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
     {
         // The unchanged C receiver only prints Blink after checking the queued value.
         if line.ends_with(": Rx: Blink1") || line.ends_with(": Rx: Blink2") {
             BLINKS.fetch_add(1, Ordering::Relaxed);
         }
-        if !line.contains("_FAIL") && !line.starts_with("Unexpected value") {
+        let failure = line.contains("_FAIL") || line.starts_with("Unexpected value");
+        if cfg!(feature = "p4-quiet-demo") {
+            if !failure {
+                return;
+            }
+        } else if LIVE_QUIET.load(Ordering::Acquire) && !failure {
             return;
         }
     }

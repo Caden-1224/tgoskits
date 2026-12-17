@@ -8,7 +8,7 @@ P4 交付镜像必须累计：每张新增 P4 功能的票都从上一版已验�
 
 裸机 bring-up、隔离 A/B 和故障定位仍可以构建独立探针。不同构建配置（如软硬浮点、裸机/ArceOS）分开验收时，记录具体冲突、覆盖范围和实板记录。P4 ArceOS 累计镜像默认双核；单核保留显式回归入口。裸机探针和 QEMU RV32 的默认配置不变。
 
-构建与串口检查见[累计镜像使用说明](../../apps/arceos/p4-io-demo/README.md#p4-累计验收镜像)。
+P4 不再区分快速/非快速镜像：交付只保留默认双核累计镜像（无参数 `scripts/p4/build-cumulative.sh`），唯一归档路径为 `project/evidence/p4-bsp/p4-cumulative-smp.bin`；规则见 `project/agents/working-rules.md` §5。构建与串口检查见[累计镜像使用说明](../../apps/arceos/p4-io-demo/README.md#p4-累计验收镜像)。
 
 ## 构建、烧录、监控
 
@@ -35,9 +35,9 @@ ArceOS 直启时，ROM/二级 bootloader 已完成 UART0 的引脚、时钟和 1
 
 `setup_timer_route` 启动 SYSTIMER UNIT0（40 MHz XTAL ÷ 2.5 = 16 MHz）后才建立板端时基。平台在三个位置记录该时基：UNIT0 启动、`init_early` 完成（含 `init_scheduler_clock`）、`init_later` 完成。应用据此输出 `P4_BOOT_PHASE phase=app_main|console_ready|first_help|self_check`；`wait_ns` 包含用户/终端发送延迟，主机端到端时间必须另测。ROM、加载器和 UNIT0 启动前的耗时不在该时基内，也不能用 `P4_PROBE=tick` 的 mcycle 校准替代。
 
-#50 将运行期 RX 接到中断：UART0 外设源 31 经 Interrupt Matrix `0x500d_607c` 路由到 CPU0 CLIC 线 17，平台 `ConsoleIf` 提供该 IRQ 并在 `handle_irq` 中对观察到的挂起位 W1C、处理 `RXFIFO_OVF` 的 FIFO 复位；SYSTIMER 线 16 和 MSIP 线 3 不变。`ax_runtime` 的 raw console 在关闭 RX IRQ 后排空启动残留，再由唯一 ISR 把字节搬进 512 项有界 SPSC 并唤醒任务；余量低于 160 项时节流保留设备 FIFO 字节，溢出以 `RxItem::Overrun` 交给应用丢弃残行。`take_input()` 失败时打印 `P4_UART_FALLBACK mode=polling` 并退回单读者轮询。`#49` 的早期 TX、启动分段与快速模式语义不变；`help`、`watch`、`timer`、`stop` 和 `status` 仍在应用任务层处理。启动对照见 [#49 记录](../../project/evidence/p4-bsp/49/functional.md)，中断接管、宿主测试、实板日志与边界见 [#50 记录](../../project/evidence/p4-bsp/50/concurrency.md)。 #51 另加单板实时性对照：轮询 bench 路径通过平台 `poll_rx_overflow()` 读取 `INT_RAW` 的 `RXFIFO_OVF` 并复用同一 `CONF0.RX_RST` 复位恢复，输出 `P4_BENCH_REPORT`/`P4_BENCH_RX`；中断与轮询同为 CPU0、优先级 1、另一核空闲，结果和限制见 [#51 记录](../../project/evidence/p4-bsp/51/performance.md)。
+#50 将运行期 RX 接到中断：UART0 外设源 31 经 Interrupt Matrix `0x500d_607c` 路由到 CPU0 CLIC 线 17，平台 `ConsoleIf` 提供该 IRQ 并在 `handle_irq` 中对观察到的挂起位 W1C、处理 `RXFIFO_OVF` 的 FIFO 复位；SYSTIMER 线 16 和 MSIP 线 3 不变。`ax_runtime` 的 raw console 在关闭 RX IRQ 后排空启动残留，再由唯一 ISR 把字节搬进 512 项有界 SPSC 并唤醒任务；余量低于 160 项时节流保留设备 FIFO 字节，溢出以 `RxItem::Overrun` 交给应用丢弃残行。`take_input()` 失败时打印 `P4_UART_FALLBACK mode=polling` 并退回单读者轮询。`#49` 的早期 TX 与启动分段保留；#51 bench 模式跳过累计自检与独立 ticker；默认累计镜像内置交互命令 `help`、`echo`、`status`、`freertos`、`watch`、`timer`、`stop`、`timing`、`wake`，由应用任务层处理。完整自检期间输出 `P4_BOOT_PROGRESS step=1/7..6/7`，并在约 90–96 秒后进入控制台；溢出时仅输出一行 `P4_UART_RX_OVERFLOW discarded_partial_line` 并丢弃残行直到下一个 LF。启动对照见 [#49 记录](../../project/evidence/p4-bsp/49/functional.md)，中断接管、宿主测试、实板日志与边界见 [#50 记录](../../project/evidence/p4-bsp/50/concurrency.md)。 #51 另加单板实时性对照：轮询 bench 路径通过平台 `poll_rx_overflow()` 读取 `INT_RAW` 的 `RXFIFO_OVF` 并复用同一 `CONF0.RX_RST` 复位恢复，输出 `P4_BENCH_REPORT`/`P4_BENCH_RX`；中断与轮询同为 CPU0、优先级 1、另一核空闲，结果和限制见 [#51 记录](../../project/evidence/p4-bsp/51/performance.md)。
 
-2026-12-14 实板结果：最终快速镜像在 COM5 冷启动 5/5 成功，首次有效 `help` 回复中位数 5327.2 ms（#47 基线 93532.0 ms）；默认双核完整自检、单核完整自检和硬浮点 CGU=1 启动分别通过。注意存在一个布局敏感启动问题：多一个格式化参数构建出的 `54d1b31f...` 镜像会卡在启动阶段，已回退并保留[拒绝记录](../../project/evidence/p4-bsp/49/reproduction/rejected-54d1.md)，根因仍 open。
+2026-12-14 历史实板结果（快速模式已按单镜像规则移除，仅保留日志/哈希）：原快速镜像在 COM5 冷启动 5/5 成功，首次有效 `help` 回复中位数 5327.2 ms（#47 基线 93532.0 ms）；默认双核完整自检、单核完整自检和硬浮点 CGU=1 启动分别通过。注意存在一个布局敏感启动问题：多一个格式化参数构建出的 `54d1b31f...` 镜像会卡在启动阶段，已回退并保留[拒绝记录](../../project/evidence/p4-bsp/49/reproduction/rejected-54d1.md)，根因仍 open。
 
 ## CLIC 单源中断探针（仅 v3.x）
 

@@ -7,7 +7,31 @@ use ax_std::{
     time::{Duration, SoftwareTimer},
 };
 
-use super::{freertos_probe, println};
+#[cfg(feature = "p4-freertos")]
+use super::freertos_probe;
+use super::println;
+
+fn blinks() -> usize {
+    #[cfg(feature = "p4-freertos")]
+    {
+        freertos_probe::blinks()
+    }
+    #[cfg(not(feature = "p4-freertos"))]
+    {
+        0
+    }
+}
+
+fn blinky_started() -> bool {
+    #[cfg(feature = "p4-freertos")]
+    {
+        freertos_probe::blinky_started()
+    }
+    #[cfg(not(feature = "p4-freertos"))]
+    {
+        false
+    }
+}
 
 // The UART loop owns both activities, so asynchronous output never splits a reply.
 #[derive(Default)]
@@ -20,7 +44,7 @@ pub(super) struct Live {
 
 impl Live {
     pub(super) fn watch(&mut self, n: u8) {
-        self.last_rx = freertos_probe::blinks();
+        self.last_rx = blinks();
         self.remaining = n;
         println!("Watching {n} new messages. Try: timer 3 | stop");
     }
@@ -99,7 +123,7 @@ impl Live {
             }
         }
         if self.remaining != 0 {
-            let received = freertos_probe::blinks();
+            let received = blinks();
             while self.remaining != 0 && self.last_rx != received {
                 self.last_rx = self.last_rx.wrapping_add(1);
                 self.remaining -= 1;
@@ -120,6 +144,7 @@ static FREERTOS_RAN: AtomicBool = AtomicBool::new(false);
 static FREERTOS_OK: AtomicBool = AtomicBool::new(false);
 static PERIODIC_CALLS: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(not(feature = "p4-uart-bench"))]
 pub(super) fn set_periodic_calls(calls: usize) {
     PERIODIC_CALLS.store(calls, Ordering::Relaxed);
 }
@@ -136,14 +161,14 @@ pub(super) fn reply(command: &str) {
     match command {
         "status" => {
             if !CHECKS_RAN.load(Ordering::Relaxed) {
-                let blinky = if freertos_probe::blinky_started() {
+                let blinky = if blinky_started() {
                     "running"
                 } else {
                     "not started"
                 };
                 println!(
-                    "Boot checks: NOT RUN (fast demo). FreeRTOS cumulative probe: NOT RUN; blinky \
-                     tasks: {blinky}."
+                    "Boot checks: NOT RUN. FreeRTOS cumulative probe: NOT RUN; blinky tasks: \
+                     {blinky}."
                 );
             } else {
                 let freertos = if FREERTOS_RAN.load(Ordering::Relaxed) {
@@ -155,7 +180,7 @@ pub(super) fn reply(command: &str) {
             }
         }
         "freertos" => {
-            let received = freertos_probe::blinks();
+            let received = blinks();
             println!("FreeRTOS blinky: sender (Tx) -> queue -> receiver (Rx)");
             println!("Rx verified {received} messages with payload 100.");
             println!("Send freertos again in a few seconds to see the live count increase.");

@@ -22,7 +22,7 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 第一条命令复位、采集启动日志并验证交互（必须退出成功并输出 `P4_UART_OK`）；
 第二条命令离线检查该日志，不能代替第一条。镜像先执行 [CLIC 两源嵌套与阈值对照](../../../platforms/axplat-esp32p4/CLIC-NESTED-PROBE.md)，再恢复 ArceOS 的陷阱入口，不为运行时驱动开启嵌套。其后依次验证双核在线、双向 IPI、跨核原子累加、屏蔽目标核定时器 IRQ 时的双向 FIFO 抢占、[静态任务池](#静态任务池)，以及原有 FIFO/定时器、NOHZ/RR/提前通知、
 [软件定时器](#软件定时器)、任务上下文 Queue/Semaphore/EventGroup/TaskNotification、紧凑优先级、常规性能和唤醒剖析，
-最后进入 UART。`#50` 后默认镜像的 RX 由 UART0 中断经平台 IRQ → `ax_runtime` 有界缓冲 → 任务唤醒处理；平台控制台 READY 标记 `transport=uart0-rx-irq`，仅当 `take_input()` 失败时回退 2/5 ms 轮询并标记 `P4_UART_FALLBACK mode=polling`。10 ms 采样周期、15 ms 门槛、空闲与回显各取 100 个样本；快速镜像跳过独立 ticker，保留 FreeRTOS blinky 任务。用构建配置、镜像哈希和原始日志记录验收；中断路径、溢出恢复和边界见[#50 记录](../../../project/evidence/p4-bsp/50/concurrency.md)。
+最后进入 UART。`#50` 后默认镜像的 RX 由 UART0 中断经平台 IRQ → `ax_runtime` 有界缓冲 → 任务唤醒处理；平台控制台 READY 标记 `transport=uart0-rx-irq`，仅当 `take_input()` 失败时回退 2/5 ms 轮询并标记 `P4_UART_FALLBACK mode=polling`。10 ms 采样周期、15 ms 门槛、空闲与回显各取 100 个样本；#51 bench 镜像跳过独立 ticker，避免干扰固定任务集。用构建配置、镜像哈希和原始日志记录验收；中断路径、溢出恢复和边界见[#50 记录](../../../project/evidence/p4-bsp/50/concurrency.md)。
 
 仅回归 CPU0 时，用 `scripts/p4/build-cumulative.sh --single-core` 生成
 `target/p4/cumulative/p4-cumulative.bin`，用 `scripts/p4/check-cumulative.sh --single-core cumulative-serial.log`
@@ -61,17 +61,17 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 
 ## 串口交互
 
-115200 波特，UTF-8，每行最多 128 字节（不含 LF 或 CRLF）。默认镜像等 `P4_UART_READY` 和 `UART_SCHED mode=idle` 后再发送 `help` 或 `echo <文本>`，收到回复后再发下一条。`reply_us` 从读到换行的那批数据开始计时，到提交首字节为止，不是 PC 往返延迟。请求窗口仅统计回显期间的周期唤醒。
+115200 波特，UTF-8，每行最多 128 字节（不含 LF 或 CRLF）。默认镜像先执行完整累计自检（约 90–96 秒，启动过程输出 `P4_BOOT_PROGRESS step=1/7..6/7` 进度标记，并明确提示“约 90 秒后进入控制台”），随后输出 `Serial console ready (uart0-rx-irq)` 与 `P4_UART_READY`。等 `P4_UART_READY` 和 `UART_SCHED mode=idle` 后再发送 `help` 或 `echo <文本>`，收到回复后再发下一条。`reply_us` 从读到换行的那批数据开始计时，到提交首字节为止，不是 PC 往返延迟。请求窗口仅统计回显期间的周期唤醒。
 
-`scripts/p4/build-cumulative.sh --demo` 构建交互演示版，仍执行启动自检。等 `Serial console ready` 后输入 `help`，可用 `status`、`freertos`、`watch 5`、`timer 3`、`stop`、`timing` 等命令。该版本不输出完整验收记录，不能替代默认镜像。
+默认镜像通过 `p4-demo-console`（由 `p4-freertos` 自动启用）同时提供完整累计验收记录和交互命令，不再区分快速镜像：`help`、`echo <文本>`、`status`、`freertos`、`watch 1..10`、`timer 1..60`、`stop`、`timing`、`wake`。交互中的 `watch`/`timer` 与静态 ticker 并行工作，`stop` 可取消活动 watch 或倒计时；溢出时输出一行 `P4_UART_RX_OVERFLOW discarded_partial_line`，丢弃余下残行直到下一个 LF 后恢复正常命令。`scripts/p4/uart-live-check.ps1` 覆盖 help/status/watch/timer/stop 与跨睡眠边界分片，`scripts/p4/uart-overflow-check.ps1`覆盖 4096 B 突发恢复，`scripts/p4/boot-console.ps1` 记录冷启动到 READY/首次 help 的时间。
 
-`scripts/p4/build-cumulative.sh --fast-demo`（#49）构建快速交互镜像：启动后直接进入控制台，跳过累计自检和 FreeRTOS 累计探针，保留 C blinky 的队列收发。串口先输出 `P4_BOOT_PHASE`，`status` 对未跑项显示 `NOT RUN`，`watch`、`timer <秒>`、`stop` 仍实际执行。它只用于启动到首次 `help` 的对照，**不能用于累计验收或签收**；完整冷启动步骤、镜像哈希和边界见[#49 记录](../../../project/evidence/p4-bsp/49/functional.md)。
+P4 只保留默认双核累计镜像（无参数 `scripts/p4/build-cumulative.sh`），不再提供 `--demo` 或 `--fast-demo`；历史快速模式的日志与哈希保留在[#49 记录](../../../project/evidence/p4-bsp/49/functional.md)，但旧快速镜像文件已按单镜像规则删除，唯一归档镜像为 `project/evidence/p4-bsp/p4-cumulative-smp.bin`。`#51` 的 poll/IRQ bench 仍只作显式临时构建，不归档第二份交付镜像。
 
 
 ## 单板实时性对照模式（#51，待签收）
 
-`scripts/p4/build-cumulative.sh --uart-bench-irq` 与 `--uart-bench-poll` 在 `p4-fast-demo` 基础上分别构建中断/轮询 bench 镜像：不跑累计自检或 blinky，保留固定在 CPU0、优先级 1 的 UART 任务和同核同优先级观测任务；每组 10 ms 绝对周期、1000 个释放点，样本只存静态内存，收到 `bench report` 后输出 `P4_BENCH_REPORT` / `P4_BENCH_RX`。轮询模式每 2 ms 读 UART0 并用平台溢出探针报告 `RxItem::Overrun`；中断模式复用 `take_input()`。主机脚本 `scripts/p4/uart-bench-check.ps1` 回放空闲、450 条 20 ms 匀速编号命令、400 条单次突发 + 20 条顺序恢复，并单独输出主机往返（不是 IRQ 时延）和超时计数。结果、边界、#49 启动对照及 #23/#41 链接见 [#51 记录](../../../project/evidence/p4-bsp/51/performance.md)。该模式只测 UART0+SYSTIMER，不替代默认累计镜像或其他外设验收；构建入口见 `scripts/p4/build-cumulative.sh` 与 `scripts/p4/uart-bench-check.ps1`。
+`scripts/p4/build-cumulative.sh --uart-bench-irq` 与 `--uart-bench-poll` 使用独立 `p4-uart-bench` 配置分别构建中断/轮询 bench 镜像：不跑累计自检或 blinky，保留固定在 CPU0、优先级 1 的 UART 任务和同核同优先级观测任务；每组 10 ms 绝对周期、1000 个释放点，样本只存静态内存，收到 `bench report` 后输出 `P4_BENCH_REPORT` / `P4_BENCH_RX`。轮询模式每 2 ms 读 UART0 并用平台溢出探针报告 `RxItem::Overrun`；中断模式复用 `take_input()`。主机脚本 `scripts/p4/uart-bench-check.ps1` 回放空闲、450 条 20 ms 匀速编号命令、400 条单次突发 + 20 条顺序恢复，并单独输出主机往返（不是 IRQ 时延）和超时计数。结果、边界、#49 启动对照及 #23/#41 链接见 [#51 记录](../../../project/evidence/p4-bsp/51/performance.md)。该模式只测 UART0+SYSTIMER，不替代默认累计镜像或其他外设验收；构建入口见 `scripts/p4/build-cumulative.sh` 与 `scripts/p4/uart-bench-check.ps1`。
 
 ## 干净复现与五分钟演示（#53，待签收）
 
-从交付提交 `a3842ba0ea09b3e76d4288189798c3512fd8cc1c` 新建 checkout 的宿主/QEMU 回归、六镜像哈希、默认/单核/硬浮点与快速镜像实板日志、#51 poll/IRQ 复验和失败边界见 [复现记录](../../../project/evidence/p4-bsp/53/reproduction/README.md)。五分钟演示材料为 [PPT](../../../project/demo/p4-io-demo.pptx)、[视频](../../../project/demo/p4-io-demo.mp4) 和 [演示操作说明](../../../project/demo/README.md)；视频与 PPT 是明确标注的原始日志回放，不是现场录屏，不替代累计验收或人工签收。快速/bench 镜像不替代默认累计镜像验收，人工签收与 #33/#55/#60 边界仍单列。
+从交付提交 `a3842ba0ea09b3e76d4288189798c3512fd8cc1c` 新建 checkout 的宿主/QEMU 回归、六镜像哈希、默认/单核/硬浮点与历史快速镜像实板日志、#51 poll/IRQ 复验和失败边界见 [复现记录](../../../project/evidence/p4-bsp/53/reproduction/README.md)。按单镜像规则，当前只保留默认双核累计镜像 `project/evidence/p4-bsp/p4-cumulative-smp.bin`；历史快速/单核/硬浮点/bench 二进制已删除，日志和哈希记录保留。五分钟演示材料为 [PPT](../../../project/demo/p4-io-demo.pptx)、[视频](../../../project/demo/p4-io-demo.mp4) 和 [演示操作说明](../../../project/demo/README.md)；视频与 PPT 是明确标注的原始日志回放，不是现场录屏，不替代累计验收或人工签收。快速/bench 镜像不替代默认累计镜像验收，人工签收与 #33/#55/#60 边界仍单列。

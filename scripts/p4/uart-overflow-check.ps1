@@ -1,4 +1,4 @@
-# ESP32-P4 fast image: overflow is observable, partial line is discarded, next command recovers.
+# ESP32-P4 default dual-core cumulative image: overflow is observable, partial line is discarded, next command recovers.
 param([string]$Port = 'COM5')
 $ErrorActionPreference = 'Stop'
 $serial = [IO.Ports.SerialPort]::new($Port, 115200)

@@ -222,11 +222,15 @@ pub(super) fn serve() -> ! {
              or CRLF."
         );
     } else {
+        println!(
+            "Serial console ready ({transport}). Send help for commands. End each command with LF \
+             or CRLF."
+        );
         println!("P4_UART_READY line_limit={LINE_LIMIT} eol=LF_or_CRLF transport={transport}");
     }
-    // Fast mode leaves the two FreeRTOS demo tasks resident; the P4 direct-boot
-    // heap cannot also hold the latency sampler. Full/default images do start it.
-    if !cfg!(feature = "p4-fast-demo") {
+    // Benchmark mode leaves the two FreeRTOS demo tasks resident; the P4 direct-boot
+    // heap cannot also hold the latency sampler. The default image does start it.
+    if !cfg!(feature = "p4-uart-bench") {
         start_ticker();
     }
     #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
@@ -255,7 +259,7 @@ pub(super) fn serve() -> ! {
     let mut idle_reported = false;
     let mut request_reported = false;
     let mut discarding = false;
-    #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
+    #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
     let mut live = super::demo::Live::default();
     loop {
         let now = ax_monotonic_time();
@@ -290,7 +294,7 @@ pub(super) fn serve() -> ! {
                             continue;
                         }
                         if let Some(command) = line.push(byte) {
-                            #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
+                            #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
                             match command {
                                 Command::Watch(n) => {
                                     live.watch(n);
@@ -319,13 +323,13 @@ pub(super) fn serve() -> ! {
             IDLE.report_when_complete("idle", &mut idle_reported);
             ECHOES.report_when_complete("requests", &mut request_reported);
         }
-        #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
+        #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
         live.poll(ax_monotonic_time());
-        #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
+        #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
         let timeout = live
             .next_timeout(now)
             .unwrap_or(Duration::from_millis(IDLE_WAIT_MS));
-        #[cfg(not(all(feature = "p4-quiet-demo", target_arch = "riscv32")))]
+        #[cfg(not(all(feature = "p4-demo-console", target_arch = "riscv32")))]
         let timeout = Duration::from_millis(IDLE_WAIT_MS);
         if let Some(input) = input.as_ref() {
             input
@@ -340,11 +344,14 @@ pub(super) fn serve() -> ! {
 /// Drop the partial line; the device FIFO tail was already reset by the
 /// platform IRQ handler (or polling overflow probe).
 fn note_overflow(line: &mut Line, discarding: &mut bool) {
+    let first = !*discarding;
     line.reset();
     *discarding = true;
     #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
     super::bench::count_overflow();
-    println!("P4_UART_RX_OVERFLOW discarded_partial_line");
+    if first {
+        println!("P4_UART_RX_OVERFLOW discarded_partial_line");
+    }
 }
 
 /// Overflow lost the start of a line; ignore its remainder until the next LF.
@@ -384,6 +391,10 @@ fn reply(command: Command<'_>, received: Duration) {
                 );
             } else {
                 respond("OK ", format_args!("commands=help,echo_<UTF-8>"), received);
+                if cfg!(feature = "p4-demo-console") {
+                    println!("Live: watch [1..10] | timer <1..60 seconds> | stop");
+                    println!("Info: status | freertos | timer | timing | wake | echo <text>");
+                }
             }
             #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
             if let Some(at_ns) = first_help_ns {
@@ -396,11 +407,11 @@ fn reply(command: Command<'_>, received: Duration) {
                 );
             }
         }
-        #[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
+        #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
         Command::Demo(command) => super::demo::reply(command),
-        #[cfg(all(feature = "p4-quiet-demo", not(target_arch = "riscv32")))]
+        #[cfg(all(feature = "p4-demo-console", not(target_arch = "riscv32")))]
         Command::Demo(_) => respond("ERR ", format_args!("P4_REQUIRED"), received),
-        #[cfg(feature = "p4-quiet-demo")]
+        #[cfg(feature = "p4-demo-console")]
         Command::Watch(_) | Command::Alarm(_) => {
             respond("ERR ", format_args!("P4_REQUIRED"), received)
         }
@@ -417,7 +428,7 @@ fn reply(command: Command<'_>, received: Duration) {
     }
 }
 
-#[cfg(all(feature = "p4-quiet-demo", target_arch = "riscv32"))]
+#[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
 pub(super) fn report_timing() {
     for (mode, window) in [("idle", &IDLE), ("echo", &ECHOES)] {
         let samples = window

@@ -5,11 +5,11 @@ pub(crate) const LINE_LIMIT: usize = 128;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {
     Help,
-    #[cfg(feature = "p4-quiet-demo")]
+    #[cfg(feature = "p4-demo-console")]
     Demo(&'a str),
-    #[cfg(feature = "p4-quiet-demo")]
+    #[cfg(feature = "p4-demo-console")]
     Watch(u8),
-    #[cfg(feature = "p4-quiet-demo")]
+    #[cfg(feature = "p4-demo-console")]
     Alarm(u8),
     #[cfg(feature = "p4-uart-bench")]
     Bench(&'a str),
@@ -82,18 +82,18 @@ fn parse(bytes: &[u8]) -> Command<'_> {
         ("", _) => Command::Error("EMPTY_COMMAND"),
         ("help", "") => Command::Help,
         ("help", _) => Command::Error("UNEXPECTED_ARGUMENT"),
-        #[cfg(feature = "p4-quiet-demo")]
+        #[cfg(feature = "p4-demo-console")]
         (verb @ ("status" | "freertos" | "timing" | "timer" | "wake" | "stop"), "") => {
             Command::Demo(verb)
         }
-        #[cfg(feature = "p4-quiet-demo")]
+        #[cfg(feature = "p4-demo-console")]
         ("watch", "") => Command::Watch(5),
-        #[cfg(feature = "p4-quiet-demo")]
+        #[cfg(feature = "p4-demo-console")]
         ("watch", arg) => match arg.parse() {
             Ok(n @ 1..=10) => Command::Watch(n),
             _ => Command::Error("USE watch 1..10"),
         },
-        #[cfg(feature = "p4-quiet-demo")]
+        #[cfg(feature = "p4-demo-console")]
         ("timer", arg) => match arg.parse() {
             Ok(n @ 1..=60) => Command::Alarm(n),
             _ => Command::Error("USE timer 1..60"),
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(line.push(b'\n'), Some(Command::Echo(text)));
     }
 
-    #[cfg(feature = "p4-quiet-demo")]
+    #[cfg(feature = "p4-demo-console")]
     #[test]
     fn demo_command_requires_a_whole_line_without_arguments() {
         let mut line = Line::new();

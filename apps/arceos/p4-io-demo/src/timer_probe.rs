@@ -469,9 +469,9 @@ pub(super) fn run() {
     assert!(main_fifo > SERVICE_FIFO, "timer probe must preempt ktimers");
     run_one_shot(main_task);
     let periodic_calls = run_periodic(main_task);
-    #[cfg(feature = "p4-quiet-demo")]
+    #[cfg(feature = "p4-demo-console")]
     super::demo::set_periodic_calls(periodic_calls);
-    #[cfg(not(feature = "p4-quiet-demo"))]
+    #[cfg(not(feature = "p4-demo-console"))]
     let _ = periodic_calls;
     run_reset(main_task);
     run_drop(main_task);

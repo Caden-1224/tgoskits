@@ -2,7 +2,8 @@
 param(
     [string]$Port = 'COM5',
     [ValidateRange(1, 300)][int]$BootTimeoutSeconds = 180,
-    [ValidateRange(1, 8000)][int]$MaxBoundaryRequests = 2500
+    [ValidateRange(1, 8000)][int]$MaxBoundaryRequests = 2500,
+    [switch]$ExactCount
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,7 +73,7 @@ try {
     do {
         Exchange ([Text.Encoding]::UTF8.GetBytes($exact)) '^OK echo=x{123} reply_us=\d+$'
         $requests++
-    } while (-not $script:requestWindow -and $requests -lt $MaxBoundaryRequests)
+    } while ($requests -lt $MaxBoundaryRequests -and ($ExactCount -or -not $script:requestWindow))
 
     if (-not $script:requestWindow) { $null = Wait-Line '^UART_SCHED mode=requests ' }
     foreach ($window in @($idle, $script:requestWindow)) {

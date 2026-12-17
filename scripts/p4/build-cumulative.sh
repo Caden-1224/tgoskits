@@ -20,6 +20,8 @@ case "$#:${1:-}" in
         features+=,p4-uart-bench-poll
         ;;
     1:--hard-float)
+        # The RV32F board regression is validated with a single codegen unit.
+        export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
         name+=-smp-rv32f
         triple=riscv32imafc-unknown-none-elf
         features+=,rv32f-probe

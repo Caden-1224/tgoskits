@@ -21,8 +21,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
-log="$(mktemp)"
-trap 'rm -f "$log"' EXIT
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+log="$tmp_dir/output.log"
 
 nohz_probe=${RV32_NOHZ_PROBE:-0}
 features=${FEATURES:-}
@@ -31,9 +32,33 @@ case $nohz_probe in
     1) features="${features:+$features,}nohz-probe" ;;
     *) echo 'RV32_NOHZ_PROBE must be 0 or 1' >&2; exit 1 ;;
 esac
-QEMU_RV32_FIFO_SPAWN_PROBE=1 RV32_NOHZ_PROBE="$nohz_probe" FEATURES="$features" timeout "${QEMU_TIMEOUT:-60}" \
+
+# xtask builds both the host tool and the image before launching QEMU. Time only QEMU.
+cat > "$tmp_dir/qemu-system-riscv32" <<'EOF'
+#!/usr/bin/env bash
+PATH="$RV32_ORIGINAL_PATH" timeout "${QEMU_TIMEOUT:-60}" qemu-system-riscv32 "$@"
+status=$?
+# xtask turns all nonzero emulator exits into a generic failure.
+if (( status == 124 )); then
+    touch "${0%/*}/timed-out"
+fi
+exit "$status"
+EOF
+chmod +x "$tmp_dir/qemu-system-riscv32"
+# PATH lookup skips non-executable entries on a noexec mount.
+if [[ ! -x "$tmp_dir/qemu-system-riscv32" ]]; then
+    echo 'Cannot run the QEMU timeout wrapper. Set TMPDIR to an executable filesystem.' >&2
+    exit 1
+fi
+
+RV32_ORIGINAL_PATH="$PATH" PATH="$tmp_dir:$PATH" \
+QEMU_RV32_FIFO_SPAWN_PROBE=1 RV32_NOHZ_PROBE="$nohz_probe" FEATURES="$features" \
     cargo xtask arceos qemu --package qemu-rv32-sched \
-    --preset qemu-riscv32 --config apps/arceos/qemu-rv32-sched/fifo-spawn-probe.toml | tee "$log"
+    --preset qemu-riscv32 --config apps/arceos/qemu-rv32-sched/fifo-spawn-probe.toml | tee "$log" || {
+        status=$?
+        [[ ! -e "$tmp_dir/timed-out" ]] || exit 124
+        exit "$status"
+    }
 
 grep -q 'arch = riscv32' "$log"
 grep -q 'platform = qemu-riscv32' "$log"

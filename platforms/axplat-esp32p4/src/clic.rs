@@ -380,14 +380,21 @@ pub(crate) fn set_local_line(irq: usize, enabled: bool) {
     configure_line(irq, LEVEL, enabled);
 }
 
+// At 16 MHz a one-tick lead expires before the comparator writes and IRQ
+// return finish. Repeated overdue ticks can then starve both runnable tasks.
+// Reserve 100 us for forward progress, leaving later deadlines unchanged.
+#[cfg(feature = "arceos")]
+fn runtime_alarm_deadline(deadline: u64) -> u64 {
+    const MIN_LEAD_TICKS: u64 = SYSTIMER_HZ as u64 / 10_000;
+    deadline.max(counter() + MIN_LEAD_TICKS)
+}
+
 #[cfg(all(feature = "arceos", not(feature = "smp")))]
 pub(crate) fn program_oneshot(deadline: u64) {
     write_reg(TIMER_CONF, RUN_UNIT0);
     write_reg(INT_CLR, TARGET0);
     write_reg(ALARM_CONF, 0);
-    // SYSTIMER ticks are 62.5 ns. Replace a stale deadline with a nonzero delta
-    // from a fresh latch while the caller excludes IRQ readers of UNIT0.
-    load_alarm(deadline.max(counter() + 1));
+    load_alarm(runtime_alarm_deadline(deadline));
     write_reg(INT_ENA, TARGET0);
 }
 
@@ -411,7 +418,7 @@ pub(crate) fn update_oneshot(cpu: usize, deadline: Option<u64>) {
     write_reg(INT_ENA, enable);
     write_reg(INT_CLR, bit);
     if let Some(deadline) = deadline {
-        let deadline = deadline.max(counter() + 1);
+        let deadline = runtime_alarm_deadline(deadline);
         write_reg(ALARM_CONF + 4 * cpu, 0); // UNIT0, one-shot.
         write_reg(ALARM_HI + 8 * cpu, (deadline >> 32) as u32 & 0xf_ffff);
         write_reg(ALARM_LO + 8 * cpu, deadline as u32);

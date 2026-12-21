@@ -18,7 +18,7 @@ use ax_plat::{
     },
     mem::{
         CpuSharedMemoryModel, DCacheOp, IomapAttrs, IomapDecision, IomapError, MemIf, PhysAddr,
-        RawRange, StageOneTlbDomain, VirtAddr, VirtAddrRange, VirtualAddressSpaceError,
+        PhysMemRegion, StageOneTlbDomain, VirtAddr, VirtAddrRange, VirtualAddressSpaceError,
         VirtualAddressSpaceLayout,
     },
     platform::PlatformInfoIf,
@@ -85,16 +85,17 @@ impl MemIf for MemIfImpl {
         StageOneTlbDomain::Unavailable
     }
 
-    fn phys_ram_ranges() -> &'static [RawRange] {
-        mem::ram_ranges()
-    }
-
-    fn reserved_phys_ram_ranges() -> &'static [RawRange] {
-        &[]
-    }
-
-    fn mmio_ranges() -> &'static [RawRange] {
-        mem::mmio_ranges()
+    fn phys_memory_regions() -> &'static [PhysMemRegion] {
+        static REGIONS: ax_lazyinit::OnceLock<
+            [PhysMemRegion; crate::config::MMIO_RANGES.len() + 1],
+        > = ax_lazyinit::OnceLock::new();
+        REGIONS.call_once(|| {
+            let (start, size) = mem::ram_ranges()[0];
+            core::array::from_fn(|index| match mem::mmio_ranges().get(index) {
+                Some(&(base, size)) => PhysMemRegion::new_mmio(base, size, "virt-mmio"),
+                None => PhysMemRegion::new_ram(start, size, "heap"),
+            })
+        })
     }
 
     fn prepare_iomap(

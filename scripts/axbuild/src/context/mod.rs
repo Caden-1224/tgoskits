@@ -213,11 +213,14 @@ impl AppContext {
         let output = self.build(cargo.clone(), build_config_path).await?;
         self.prepare_elf_artifact(output.elf_path().to_path_buf(), qemu.to_bin)
             .await?;
-        crate::execution::qemu::append_backtrace_map(
-            &mut qemu,
+        let symbol_initramfs = crate::execution::qemu::prepare_qemu_initramfs_with_symbols(
+            &qemu,
             &output.elf_path().with_extension("axbt"),
             &cargo.target,
         )?;
+        if let Some(archive) = &symbol_initramfs {
+            qemu.boot.initramfs = Some(archive.path().to_string_lossy().into_owned());
+        }
         let result = self.run_qemu(&cargo, qemu).await;
         if result.is_ok() {
             stage.done();
@@ -236,6 +239,44 @@ impl AppContext {
         let result = self
             .run_qemu_captured(cargo, qemu, success_output.clone())
             .await;
+        let result = crate::support::qemu_success::verify_qemu_success_contract(
+            result,
+            success_output.as_ref(),
+        );
+        if result.is_ok() {
+            stage.done();
+        }
+        result
+    }
+
+    /// Runs a QEMU configuration that supplies its own `-kernel` argument
+    /// (for example a Linux image that kexecs into a built guest) while still
+    /// using the managed QEMU service for timeouts and serial checks.
+    pub(crate) async fn run_qemu_external_kernel(
+        &mut self,
+        cargo: &Cargo,
+        arch: &str,
+        qemu: QemuConfig,
+    ) -> anyhow::Result<()> {
+        let success_regex = crate::support::qemu_success::configured_success_regex(&qemu);
+        let success_output =
+            crate::support::qemu_success::capture_required_success_output(&success_regex);
+        let stage = StageLog::start(format!(
+            "qemu run external-kernel package={} target={}",
+            cargo.package, cargo.target
+        ));
+        let _path_guard = self.scoped_qemu_path(cargo)?;
+        let output_capture = success_output
+            .as_ref()
+            .map(|output| {
+                crate::support::qemu_output_capture::QemuOutputCaptureGuard::install(Some(
+                    output.clone(),
+                ))
+            })
+            .transpose()
+            .context("failed to install QEMU output capture")?;
+        let result = external_qemu::run(self.workspace_root(), arch, qemu).await;
+        drop(output_capture);
         let result = crate::support::qemu_success::verify_qemu_success_contract(
             result,
             success_output.as_ref(),
@@ -386,10 +427,13 @@ impl AppContext {
         ));
         let mut uboot = uboot.take().unwrap_or_default();
         let output = self.build(cargo.clone(), build_config_path).await?;
-        crate::execution::qemu::append_backtrace_map_to_initramfs(
-            &mut uboot.boot.initramfs,
+        let symbol_initramfs = crate::execution::qemu::prepare_initramfs_with_symbols(
+            uboot.boot.initramfs.as_deref().map(Path::new),
             &output.elf_path().with_extension("axbt"),
         )?;
+        if let Some(archive) = &symbol_initramfs {
+            uboot.boot.initramfs = Some(archive.path().to_string_lossy().into_owned());
+        }
         self.prepare_elf_artifact(output.elf_path().to_path_buf(), to_bin)
             .await?;
         let result = self.run_prepared_uboot(uboot).await;
@@ -416,10 +460,13 @@ impl AppContext {
             display_optional_path(build_config_path.as_deref())
         ));
         let output = self.build(cargo.clone(), build_config_path).await?;
-        crate::execution::qemu::append_backtrace_map_to_initramfs(
-            &mut board_config.boot.initramfs,
+        let symbol_initramfs = crate::execution::qemu::prepare_initramfs_with_symbols(
+            board_config.boot.initramfs.as_deref().map(Path::new),
             &output.elf_path().with_extension("axbt"),
         )?;
+        if let Some(archive) = &symbol_initramfs {
+            board_config.boot.initramfs = Some(archive.path().to_string_lossy().into_owned());
+        }
         let result = self
             .board_prepared_elf(
                 output.elf_path().to_path_buf(),
@@ -766,3 +813,5 @@ fn prepend_dir_to_path(dir: &Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+mod external_qemu;

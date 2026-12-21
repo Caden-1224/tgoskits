@@ -7,7 +7,6 @@ use core::{cell::UnsafeCell, num::NonZeroU64};
 
 use ax_api::task::{self as api, AxTaskHandle};
 
-use super::SchedPolicy;
 use crate::{StdError, StdResult};
 
 /// A unique identifier for a running thread.
@@ -50,8 +49,8 @@ pub struct Builder {
     name: Option<String>,
     // The size of the stack for the spawned thread in bytes
     stack_size: Option<usize>,
-    // The base scheduling policy applied before the thread is published
-    policy: Option<SchedPolicy>,
+    policy: Option<StdResult<api::SchedulePolicy>>,
+    affinity: Option<api::AxCpuMask>,
 }
 
 impl Builder {
@@ -62,6 +61,7 @@ impl Builder {
             name: None,
             stack_size: None,
             policy: None,
+            affinity: None,
         }
     }
 
@@ -77,14 +77,29 @@ impl Builder {
         self
     }
 
-    /// Sets the base scheduling policy applied when the thread is created.
-    pub fn policy(mut self, policy: SchedPolicy) -> Builder {
-        self.policy = Some(policy);
+    /// Sets the initial policy before the thread becomes runnable.
+    /// Defaults to normal Fair scheduling. Kernel-stop is reserved for the runtime.
+    pub fn policy<P>(mut self, policy: P) -> Self
+    where
+        P: TryInto<api::SchedulePolicy>,
+        StdError: From<P::Error>,
+    {
+        self.policy = Some(policy.try_into().map_err(StdError::from));
+        self
+    }
+
+    /// Restricts the thread to these CPUs from its first dispatch.
+    /// An empty mask or an out-of-topology CPU causes [`Self::spawn`] to fail.
+    pub fn affinity(mut self, mask: api::AxCpuMask) -> Self {
+        self.affinity = Some(mask);
         self
     }
 
     /// Spawns a new thread by taking ownership of the `Builder`, and returns an
     /// [`StdResult`] to its [`JoinHandle`].
+    ///
+    /// If policy validation, affinity selection, or scheduler admission fails,
+    /// the closure is dropped without running.
     ///
     /// The spawned thread may outlive the caller (unless the caller thread
     /// is the main thread; the whole process is terminated when the main
@@ -123,12 +138,13 @@ impl Builder {
             drop(their_packet);
         };
 
-        let task = match self.policy {
-            Some(policy) => {
-                api::ax_spawn_with_policy(main, name, stack_size, policy).map_err(StdError::from)?
-            }
-            None => api::ax_spawn(main, name, stack_size),
-        };
+        let task = api::ax_spawn_with_policy(
+            main,
+            name,
+            stack_size,
+            self.policy.transpose()?.unwrap_or_default(),
+            self.affinity,
+        )?;
         Ok(JoinHandle {
             thread: Thread::from_id(task.id()),
             native: task,

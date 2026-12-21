@@ -27,8 +27,8 @@ impl ThreadCore {
         self.state.publish_wake()
     }
 
-    pub(crate) fn publish_park_wake(&self) -> Option<WakePublication> {
-        self.state.publish_park_wake()
+    pub(crate) fn publish_park_wake(&self, generation: u64) -> Option<WakePublication> {
+        self.state.publish_park_wake(generation)
     }
 
     /// The caller holds the task scheduler lock across saved-state changes.
@@ -44,10 +44,8 @@ impl ThreadCore {
         if !self.in_rt_lock_wait() || self.state() != ThreadState::Running {
             return Err(TaskError::InvalidConfiguration);
         }
-        self.park_generation.store(
-            self.ordinary_park_generation.load(Ordering::Acquire),
-            Ordering::Release,
-        );
+        self.park_generation
+            .store(self.ordinary_park_generation(), Ordering::Release);
         self.state.restore_rt_lock_wait()
     }
 
@@ -56,7 +54,7 @@ impl ThreadCore {
     }
 
     pub(crate) fn ordinary_park_generation(&self) -> u64 {
-        self.ordinary_park_generation.load(Ordering::Acquire)
+        self.state.ordinary_park_generation()
     }
 
     pub(crate) fn publish_rt_lock_wake(&self) -> Option<WakePublication> {
@@ -119,27 +117,20 @@ impl ThreadCore {
     }
 
     pub(crate) fn next_park_generation(&self) -> Result<u64, TaskError> {
-        let mut generation = self.park_sequence.load(Ordering::Acquire);
-        loop {
-            let next = generation
-                .checked_add(1)
-                .ok_or(TaskError::InvalidConfiguration)?;
-            match self.park_sequence.compare_exchange_weak(
-                generation,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    self.park_generation.store(next, Ordering::Release);
-                    if !self.in_rt_lock_wait() {
-                        self.ordinary_park_generation.store(next, Ordering::Release);
-                    }
-                    return Ok(next);
-                }
-                Err(observed) => generation = observed,
-            }
-        }
+        let previous = self
+            .park_sequence
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |sequence| {
+                (sequence < ThreadLifecycle::MAX_PARK_GENERATION).then_some(sequence + 1)
+            })
+            .map_err(|_| TaskError::InvalidConfiguration)?;
+        Ok(previous + 1)
+    }
+
+    pub(crate) fn enter_parking(&self) -> Result<u64, TaskError> {
+        let generation = self.next_park_generation()?;
+        self.park_generation.store(generation, Ordering::Release);
+        self.state.enter_parking(generation)?;
+        Ok(generation)
     }
 
     pub(crate) fn park_generation(&self) -> u64 {

@@ -1,5 +1,7 @@
 use alloc::sync::Arc;
 use core::num::NonZeroU64;
+#[cfg(feature = "fault-injection")]
+use core::sync::atomic::Ordering;
 
 #[cfg(not(feature = "host-test"))]
 use crate::{runtime::lock::PreemptScope, thread::ParkPrepare};
@@ -146,7 +148,33 @@ impl CurrentParkResume {
     }
 }
 
+#[cfg(feature = "fault-injection")]
+static FAIL_NEXT_TIMER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "fault-injection")]
+/// Injects the next park timer-registration failure for a real-runtime test.
+pub fn fail_next_park_timer_registration() {
+    FAIL_NEXT_TIMER.store(
+        super::current_thread_id()
+            .expect("timer fault probe requires a task")
+            .as_u64(),
+        Ordering::Release,
+    );
+}
+
 impl PreparedCurrentPark {
+    pub(crate) fn from_ticket(
+        system: &'static TaskSystem,
+        thread: Arc<ThreadCore>,
+        ticket: crate::thread::ParkTicket,
+    ) -> Self {
+        Self {
+            thread,
+            ticket: Some(ticket),
+            target: ParkTarget::Runtime(system),
+        }
+    }
+
     /// Creates one synthetic park for the host-test execution model.
     #[cfg(feature = "host-test")]
     pub(crate) fn host(thread: Arc<ThreadCore>) -> Result<Self, TaskError> {
@@ -194,6 +222,18 @@ impl PreparedCurrentPark {
             .ticket
             .as_mut()
             .expect("prepared park ticket remains owned");
+        #[cfg(feature = "fault-injection")]
+        if FAIL_NEXT_TIMER
+            .compare_exchange(
+                self.thread.id().as_u64(),
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            return Err(TaskError::TimerCapacity);
+        }
         arm_current_park_deadline(&self.thread, ticket, deadline)
     }
 
@@ -280,6 +320,38 @@ impl Drop for PreparedCurrentPark {
     }
 }
 
+/// Wait for a producer that already owns a direct thread wake capability.
+/// Recheck the non-blocking predicate inside Parking, so a notification that
+/// raced preparation cannot strand this generation. No object is enqueued.
+pub(crate) fn wait_for_direct_wake(
+    permit: &BlockingPermit,
+    deadline: Option<MonotonicDeadline>,
+    ready: impl Fn() -> bool,
+) -> Result<bool, TaskError> {
+    loop {
+        if ready() {
+            return Ok(false);
+        }
+        if deadline.is_some_and(|end| task_runtime::monotonic_now().reached(end)) {
+            return Ok(!ready());
+        }
+        let CurrentParkStart::Prepared(mut park) = begin_current_park_with_permit(permit)? else {
+            continue;
+        };
+        if ready() {
+            park.cancel()?;
+            return Ok(false);
+        }
+        if let Some(end) = deadline
+            && let Err(error) = park.arm_deadline(end)
+        {
+            park.cancel()?;
+            return Err(error);
+        }
+        park.commit()?;
+    }
+}
+
 /// Begins a scheduler-owned park transaction for an OS-owned waiter queue.
 ///
 /// The caller must serialize its condition check and waiter publication so a
@@ -330,11 +402,9 @@ pub(crate) fn begin_current_park_with_permit(
         let prepare = system.prepare_current_park(&thread);
         match prepare? {
             ParkPrepare::Notified => Ok(CurrentParkStart::Notified),
-            ParkPrepare::Prepared(ticket) => Ok(CurrentParkStart::Prepared(PreparedCurrentPark {
-                thread,
-                ticket: Some(ticket),
-                target: ParkTarget::Runtime(system),
-            })),
+            ParkPrepare::Prepared(ticket) => Ok(CurrentParkStart::Prepared(
+                PreparedCurrentPark::from_ticket(system, thread, ticket),
+            )),
         }
     }
 }
@@ -521,14 +591,6 @@ pub fn publish_scheduler_tick(
         });
     }
     system.publish_current_scheduler_tick_work(&cpu, stamp.thread, stamp.observed_ns, mode, tick_ns)
-}
-
-pub(crate) fn commit_current_park(
-    current: &Arc<ThreadCore>,
-    ticket: &mut crate::thread::ParkTicket,
-) -> Result<CurrentParkDisposition, TaskError> {
-    let system = runtime_task_system()?;
-    commit_current_park_with_system(system, current, ticket)
 }
 
 fn commit_current_park_with_system(

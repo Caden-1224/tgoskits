@@ -35,6 +35,12 @@ pub enum StdError {
     NoAvailableCpu,
 }
 
+impl From<core::convert::Infallible> for StdError {
+    fn from(error: core::convert::Infallible) -> Self {
+        match error {}
+    }
+}
+
 /// A result returned by an ArceOS standard-library facade operation.
 pub type StdResult<T = ()> = Result<T, StdError>;
 

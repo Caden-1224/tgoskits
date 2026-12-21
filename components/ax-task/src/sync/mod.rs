@@ -30,9 +30,12 @@ mod rt_rwlock;
 mod rt_spin;
 mod rwsem;
 mod semaphore;
-#[cfg(feature = "fault-injection")]
-pub use semaphore::fail_next_semaphore_timer_registration;
+pub(crate) mod wait;
 pub use semaphore::{Semaphore, SemaphoreError};
+pub use wait::WaitOrder;
+
+#[cfg(feature = "fault-injection")]
+pub use crate::thread::current::park::fail_next_park_timer_registration;
 mod spin;
 mod task_notification;
 pub use local_lock::{LocalLock, LocalLockGuard};
@@ -48,13 +51,17 @@ pub use {
 };
 
 pub use self::mutex::{
-    InterruptibleMutexExt, LockdepMutexExt, Mutex, MutexBackend, MutexGuard, PiMutexLockInterrupted,
+    InterruptibleMutexExt, LockdepMutexExt, Mutex, MutexBackend, MutexGuard, PiWaitError,
+    TimedMutexExt,
 };
 #[cfg(not(feature = "lockdep"))]
+/// Lockdep subclass identifier retained when lockdep support is disabled.
 pub type LockSubclass = u32;
 #[cfg(not(feature = "lockdep"))]
+/// No-op when lockdep support is disabled; enabled builds toggle trace recording.
 pub const fn set_lockdep_trace_enabled(_enabled: bool) {}
 #[cfg(not(feature = "lockdep"))]
+/// No-op when lockdep support is disabled; enabled builds dump the trace buffer.
 pub const fn dump_lockdep_trace() {}
 
 pub use self::context::{
@@ -79,4 +86,4 @@ pub mod irq;
 pub mod membarrier;
 
 pub(crate) mod wait_queue;
-pub use self::wait_queue::{sleep, sleep_until};
+pub use crate::thread::current::{sleep, sleep_until};

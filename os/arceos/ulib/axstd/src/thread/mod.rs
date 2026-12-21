@@ -4,12 +4,18 @@ mod multi;
 use core::num::NonZero;
 
 use ax_api::task as api;
-pub use ax_api::task::AxSchedPolicy as SchedPolicy;
+pub use ax_api::task::{AxCpuMask, AxSchedPolicy as SchedPolicy, RtPriority, SchedulePolicy};
 pub use multi::*;
 
 /// Sets the current thread's base scheduling policy.
-pub fn set_current_policy(policy: SchedPolicy) -> crate::StdResult {
-    api::ax_set_current_policy(policy)?;
+///
+/// Accepts both the application-facing and native scheduler policy types.
+pub fn set_current_policy<P>(policy: P) -> crate::StdResult
+where
+    P: TryInto<SchedulePolicy>,
+    crate::StdError: From<P::Error>,
+{
+    api::ax_set_current_policy(policy.try_into()?)?;
     Ok(())
 }
 
@@ -52,7 +58,7 @@ pub fn sleep(dur: core::time::Duration) {
 /// The deadline is measured against the monotonic clock.
 #[track_caller]
 pub fn sleep_until(deadline: ax_api::time::AxTimeValue) {
-    api::ax_sleep_until(deadline);
+    api::ax_sleep_until(deadline).expect("invalid sleep deadline or scheduler context");
 }
 
 /// Returns an estimate of the default amount of parallelism a program should use.

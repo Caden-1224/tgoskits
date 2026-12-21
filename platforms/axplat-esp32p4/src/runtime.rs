@@ -19,7 +19,7 @@ use ax_plat::{
     },
     mem::{
         CpuSharedMemoryModel, DCacheOp, IomapAttrs, IomapDecision, IomapError, MemIf, PhysAddr,
-        RawRange, StageOneTlbDomain, VirtAddr, VirtAddrRange, VirtualAddressSpaceError,
+        PhysMemRegion, StageOneTlbDomain, VirtAddr, VirtAddrRange, VirtualAddressSpaceError,
         VirtualAddressSpaceLayout,
     },
     platform::PlatformInfoIf,
@@ -91,16 +91,8 @@ impl MemIf for MemIfImpl {
         StageOneTlbDomain::Unavailable
     }
 
-    fn phys_ram_ranges() -> &'static [RawRange] {
-        ram_ranges()
-    }
-
-    fn reserved_phys_ram_ranges() -> &'static [RawRange] {
-        &[]
-    }
-
-    fn mmio_ranges() -> &'static [RawRange] {
-        &[(0x2080_0000, 0x20_000), (0x5000_0000, 0x20_0000)]
+    fn phys_memory_regions() -> &'static [PhysMemRegion] {
+        memory_regions()
     }
 
     fn prepare_iomap(
@@ -414,16 +406,20 @@ impl IrqIf for IrqIfImpl {
     }
 }
 
-fn ram_ranges() -> &'static [RawRange] {
-    static FREE: ax_lazyinit::OnceLock<[RawRange; 1]> = ax_lazyinit::OnceLock::new();
+fn memory_regions() -> &'static [PhysMemRegion] {
+    static REGIONS: ax_lazyinit::OnceLock<[PhysMemRegion; 3]> = ax_lazyinit::OnceLock::new();
     unsafe extern "C" {
         static __kernel_code_end: u8;
         static __heap_limit: u8;
     }
-    FREE.call_once(|| {
+    REGIONS.call_once(|| {
         let start = core::ptr::addr_of!(__kernel_code_end) as usize;
         let end = core::ptr::addr_of!(__heap_limit) as usize;
-        [(start, end - start)]
+        [
+            PhysMemRegion::new_mmio(0x2080_0000, 0x20_000, "cpu-mmio"),
+            PhysMemRegion::new_ram(start, end - start, "heap"),
+            PhysMemRegion::new_mmio(0x5000_0000, 0x20_0000, "peripheral-mmio"),
+        ]
     })
 }
 

@@ -93,6 +93,8 @@ pub mod task {
     define_api_type! {
         pub type AxTaskHandle;
         pub type AxWaitQueueHandle;
+        pub type RtPriority;
+        pub type SchedulePolicy;
         pub type AxCpuMask;
         /// Application-facing scheduling policy.
         pub type AxSchedPolicy;
@@ -100,9 +102,10 @@ pub mod task {
     }
 
     define_api! {
-        /// Current task is going to sleep, it will be woken up at the given monotonic deadline.
+        /// Sleeps to a finite monotonic deadline. Returns whether the first
+        /// sample was strictly earlier. Out-of-range values return InvalidInput.
         #[track_caller]
-        pub fn ax_sleep_until(deadline: crate::time::AxTimeValue);
+        pub fn ax_sleep_until(deadline: crate::time::AxTimeValue) -> crate::ApiResult<bool>;
 
         /// Current task gives up the CPU time voluntarily, and switches to another
         /// ready task.
@@ -123,34 +126,35 @@ pub mod task {
             name: alloc::string::String,
             stack_size: usize
         ) -> AxTaskHandle;
-        /// Waits for the given task to exit, and returns its exit code (the
-        /// argument of [`ax_exit`]).
-        #[track_caller]
-        pub fn ax_wait_for_exit(task: AxTaskHandle) -> i32;
-        /// Spawns a new task with a base scheduling policy fixed before publication.
+        /// Sets policy and optional affinity before the new task can run.
         ///
-        /// Invalid policy parameters return [`ApiError::InvalidInput`];
-        /// task-creation failures are propagated.
+        /// Rejects kernel-stop, empty or out-of-topology masks, and invalid
+        /// policy parameters. Admission or creation errors leave no runnable task.
         pub fn ax_spawn_with_policy(
             f: impl FnOnce() + Send + 'static,
             name: alloc::string::String,
             stack_size: usize,
-            policy: AxSchedPolicy
+            policy: SchedulePolicy,
+            affinity: Option<AxCpuMask>,
         ) -> crate::ApiResult<AxTaskHandle>;
+        /// Waits for the given task to exit, and returns its exit code (the
+        /// argument of [`ax_exit`]).
+        #[track_caller]
+        pub fn ax_wait_for_exit(task: AxTaskHandle) -> i32;
         /// Sets the priority of the current task.
         pub fn ax_set_current_priority(prio: isize) -> crate::ApiResult;
-        /// Sets the scheduling policy of the current task.
+        /// Sets the scheduling policy and parameters of the current task.
         ///
-        /// Invalid parameters return [`ApiError::InvalidInput`]. A task that
-        /// cannot take the requested policy returns
-        /// [`ApiError::OperationNotSupported`].
-        pub fn ax_set_current_policy(policy: AxSchedPolicy) -> crate::ApiResult;
+        /// Must be called in task context. The internal kernel-stop policy is
+        /// rejected and validation or admission errors from the scheduler are
+        /// returned to the caller.
+        pub fn ax_set_current_policy(policy: SchedulePolicy) -> crate::ApiResult;
         /// Updates the reservation of a task already running under Deadline policy.
         ///
         /// Invalid parameters return [`ApiError::InvalidInput`]. A task whose
         /// current policy is not Deadline returns
         /// [`ApiError::OperationNotSupported`]; use [`ax_set_current_policy`]
-        /// with [`AxSchedPolicy::Deadline`] to enter Deadline scheduling.
+        /// with a Deadline policy to enter Deadline scheduling.
         pub fn ax_set_current_deadline(
             runtime_ns: u64,
             deadline_ns: u64,

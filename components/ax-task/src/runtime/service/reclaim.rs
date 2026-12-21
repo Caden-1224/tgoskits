@@ -66,6 +66,7 @@ pub fn start_deferred_task_work_service(stack_size: usize) -> Result<(), TaskErr
     system.begin_task_work_worker_install()?;
     let worker = match ThreadBuilder::new(String::from("ax-task-reaper"))
         .stack_size(stack_size)
+        .affinity(system.housekeeping_cpu_span().clone())
         .spawn(task_work_service_entry)
     {
         Ok(worker) => worker,
@@ -98,6 +99,9 @@ fn task_work_service_loop() -> Result<(), TaskError> {
     loop {
         if let Some(claim) = doorbell.claim_pending() {
             debug_assert_ne!(claim.epoch(), 0);
+        }
+        if system.retired_waiters.drain(BATCH_LIMIT) {
+            doorbell.reassert_pending();
         }
         let batch = service_task_work_pass(system, &doorbell, BATCH_LIMIT)?;
         let pending_after_pass = doorbell.claim_pending().is_some();

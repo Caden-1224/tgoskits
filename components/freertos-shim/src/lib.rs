@@ -150,7 +150,7 @@ fn ticks_to_duration(ticks: TickType) -> Duration {
 
 fn wait_for_semaphore(semaphore: &Semaphore, ticks: TickType) -> bool {
     if ticks == 0 {
-        return semaphore.try_down();
+        return semaphore.try_down().unwrap_or(false);
     }
     let result = if ticks == PORT_MAX_DELAY {
         semaphore.down()

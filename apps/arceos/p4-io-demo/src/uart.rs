@@ -456,12 +456,21 @@ pub(super) fn serve() -> ! {
         #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
         live.poll(ax_monotonic_time());
         #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
-        let timeout = live
-            .next_timeout(now)
-            .unwrap_or(Duration::from_millis(IDLE_WAIT_MS));
+        let live_timeout = live.next_timeout(now);
+        #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
+        let timeout = live_timeout.unwrap_or(Duration::from_millis(IDLE_WAIT_MS));
         #[cfg(not(all(feature = "p4-demo-console", target_arch = "riscv32")))]
         let timeout = Duration::from_millis(IDLE_WAIT_MS);
         if let Some(input) = input.as_ref() {
+            // In the IRQ benchmark, an idle receiver has no work until RX.
+            // Do not arm a periodic console timeout alongside the sampler.
+            #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
+            if live_timeout.is_none() {
+                input
+                    .wait_event_until(None, || false)
+                    .expect("wait for benchmark UART0 input");
+                continue;
+            }
             input
                 .wait_event_until_timeout(None, timeout, || false)
                 .expect("wait for UART0 input");

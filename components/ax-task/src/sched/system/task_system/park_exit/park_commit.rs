@@ -76,6 +76,20 @@ impl TaskSystem {
             return Ok(commit);
         }
 
+        self.commit_park_with_task_lock(cpu, current, token, rq_entry, remote, initial_request)
+    }
+
+    // Keep the full transaction off the stack of the rq-only park path.
+    #[inline(never)]
+    fn commit_park_with_task_lock(
+        &self,
+        mut cpu: Pin<&mut CpuLocal>,
+        current: &Arc<ThreadCore>,
+        token: &mut ParkTicket,
+        rq_entry: OwnerRqEntry,
+        remote: &CpuRemote,
+        initial_request: crate::sched::system::cpu::SchedulerRequestClaim,
+    ) -> Result<ParkCommit, TaskError> {
         // SAFETY: propagated from the selected entry contract.
         let mut previous_sched = unsafe { rq_entry.lock_thread_sched(current.sched()) };
         // SAFETY: propagated from the selected entry contract.

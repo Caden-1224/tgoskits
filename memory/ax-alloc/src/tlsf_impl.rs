@@ -24,10 +24,16 @@ static GLOBAL_ALLOCATOR: GlobalAllocator = GlobalAllocator::new();
 const PAGE_SIZE: usize = 0x1000;
 
 /// The default byte allocator for TLSF mode.
+#[cfg(not(all(target_arch = "riscv32", feature = "esp32p4-tlsf")))]
 pub type DefaultByteAllocator = Tlsf<'static, u32, u32, 28, 32>;
 
+/// The P4 manages its internal SRAM with a smaller TLSF index.
+/// With 16-byte granularity, this layout covers blocks up to 1 MiB minus 16 bytes.
+#[cfg(all(target_arch = "riscv32", feature = "esp32p4-tlsf"))]
+pub type DefaultByteAllocator = Tlsf<'static, u16, u8, 16, 8>;
+
 struct TlsfInfo {
-    tlsf: Tlsf<'static, u32, u32, 28, 32>,
+    tlsf: DefaultByteAllocator,
     total_bytes: usize,
     used_bytes: usize,
 }

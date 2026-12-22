@@ -228,6 +228,16 @@ static ONLINE_CPUS: AtomicUsize = AtomicUsize::new(0);
 static IRQ_CONTEXT_DEPTH: AtomicU32 = AtomicU32::new(0);
 
 fn registry() -> &'static Registry<PlatIrqOps> {
+    if let Some(registry) = IRQ_REGISTRY.get() {
+        return registry;
+    }
+    initialize_registry()
+}
+
+// Keep construction of the large registry off the already-initialized CPU1 path.
+#[cold]
+#[inline(never)]
+fn initialize_registry() -> &'static Registry<PlatIrqOps> {
     IRQ_REGISTRY.call_once(|| Registry::new(PlatIrqOps))
 }
 

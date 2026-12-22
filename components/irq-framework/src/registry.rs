@@ -1,4 +1,6 @@
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+#[cfg(not(feature = "compact-registry"))]
+use alloc::collections::BTreeMap;
+use alloc::{boxed::Box, vec::Vec};
 use core::{
     cell::UnsafeCell,
     ptr,
@@ -28,6 +30,7 @@ unsafe impl<O: IrqOps + Send> Sync for Registry<O> {}
 
 struct RegistryState {
     descriptors: Vec<Descriptor>,
+    #[cfg(not(feature = "compact-registry"))]
     descriptor_ids: BTreeMap<IrqId, usize>,
     ready: [DispatchQueue; MAX_DISPATCH_CPUS],
     unavailable_global_targets: CpuMask,
@@ -37,10 +40,23 @@ impl RegistryState {
     fn new() -> Self {
         Self {
             descriptors: Vec::new(),
+            #[cfg(not(feature = "compact-registry"))]
             descriptor_ids: BTreeMap::new(),
             ready: core::array::from_fn(|_| DispatchQueue::default()),
             unavailable_global_targets: CpuMask::empty(),
         }
+    }
+
+    #[cfg(not(feature = "compact-registry"))]
+    fn descriptor_index(&self, irq: IrqId) -> Option<usize> {
+        self.descriptor_ids.get(&irq).copied()
+    }
+
+    #[cfg(feature = "compact-registry")]
+    fn descriptor_index(&self, irq: IrqId) -> Option<usize> {
+        self.descriptors
+            .iter()
+            .position(|descriptor| descriptor.irq == irq)
     }
 
     fn push_ready(&mut self, cpu: CpuId, index: usize) {
@@ -343,7 +359,7 @@ impl<O: IrqOps> Registry<O> {
         let result = (|| {
             // SAFETY: metadata and queue links are serialized by self.lock.
             let state = unsafe { &mut *self.state.get() };
-            let Some(&index) = state.descriptor_ids.get(&irq) else {
+            let Some(index) = state.descriptor_index(irq) else {
                 return Ok(ThreadedRoute::Unclaimed);
             };
             let descriptor = &mut state.descriptors[index];
@@ -519,9 +535,11 @@ impl<O: IrqOps> Registry<O> {
         {
             return Err(IrqError::CpuOffline);
         }
-        let index = *state.descriptor_ids.entry(irq).or_insert_with(|| {
+        let index = state.descriptor_index(irq).unwrap_or_else(|| {
             let index = state.descriptors.len();
             state.descriptors.push(Descriptor::new(irq, request));
+            #[cfg(not(feature = "compact-registry"))]
+            state.descriptor_ids.insert(irq, index);
             index
         });
         let descriptor = &mut state.descriptors[index];

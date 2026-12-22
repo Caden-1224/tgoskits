@@ -13,3 +13,5 @@ categories = ["no-std", "os"]
 thiserror.workspace = true
 
 [features]
+# For boards with a handful of IRQs and no room for a separate tree index.
+compact-registry = []

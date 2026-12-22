@@ -160,7 +160,7 @@ fn ticker() {
             feature = "p4-demo-console",
             not(feature = "p4-uart-bench")
         ))]
-        ax_runtime::p4_gdma::release_test_irq();
+        super::dma::observe();
         let latency = resumed.saturating_sub(deadline);
         if IN_ECHO.load(Ordering::Relaxed) {
             ECHOES.record(latency);

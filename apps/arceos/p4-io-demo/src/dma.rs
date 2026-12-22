@@ -14,6 +14,7 @@ use ax_std::{println, time::Duration};
 const IDLE: usize = 0;
 const PASS: usize = 1;
 const FAIL: usize = 2;
+const RUNNING: usize = 3;
 static STATE: AtomicUsize = AtomicUsize::new(IDLE);
 
 pub(super) fn init() {
@@ -37,6 +38,7 @@ pub(super) fn status() {
 
 pub(super) fn start() {
     println!("P4_DMA_TEST result=START");
+    STATE.store(RUNNING, Ordering::Release);
     let all_ok = match run_on_hart_zero() {
         Ok(ok) => ok,
         Err(error) => {
@@ -49,6 +51,18 @@ pub(super) fn start() {
         "P4_DMA_TEST result={}",
         if all_ok { "PASS" } else { "FAIL" }
     );
+}
+
+pub(super) fn observe() {
+    // Leave the cumulative ticker's ordinary wake path free of the GDMA lock.
+    if STATE.load(Ordering::Acquire) == RUNNING {
+        observe_active();
+    }
+}
+
+#[inline(never)]
+fn observe_active() {
+    p4_gdma::release_test_irq();
 }
 
 fn run_on_hart_zero() -> Result<bool, ax_runtime::task::thread::TaskError> {

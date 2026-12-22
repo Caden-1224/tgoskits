@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
 name=p4-cumulative
 triple=riscv32imac-unknown-none-elf
 features=p4-cumulative
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 preset=(--preset qemu-riscv32)
 case "$#:${1:-}" in
     0:|1:--smp) name+=-smp; target=(--smp 2); features+=,p4-freertos,p4-static-ticker ;;
@@ -20,8 +21,6 @@ case "$#:${1:-}" in
         features+=,p4-uart-bench-poll
         ;;
     1:--hard-float)
-        # The RV32F board regression is validated with a single codegen unit.
-        export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
         name+=-smp-rv32f
         triple=riscv32imafc-unknown-none-elf
         features+=,rv32f-probe

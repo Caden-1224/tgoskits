@@ -21,6 +21,8 @@ pub(crate) fn supports_shutdown() -> bool {
     !UNSUPPORTED_BINDING.load(Ordering::Acquire)
 }
 
+// Keep device probing and its log arguments out of the P4 boot frame.
+#[cfg_attr(all(feature = "esp32p4", target_arch = "riscv32"), inline(never))]
 pub(crate) fn probe_all_devices() {
     info!("Probe platform devices...");
     if !rdrive::is_initialized() {

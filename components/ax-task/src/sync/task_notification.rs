@@ -16,6 +16,9 @@ pub enum TaskNotificationError {
     /// The target task exited.
     #[error("notification target exited")]
     Exited,
+    /// The one-slot inbox is reserved by its owner for another operation.
+    #[error("notification slot is busy")]
+    Busy,
     /// A wait expired without consuming a notification.
     #[error("notification wait timed out")]
     Timeout,
@@ -36,6 +39,13 @@ pub struct TaskNotification {
 struct Slot {
     pending: Option<u32>,
     waiting: Option<u64>,
+    reserved: bool,
+}
+
+/// Exclusive reservation of the calling task's notification inbox.
+/// Existing senders cannot overwrite the reserved operation's value.
+pub struct TaskNotificationReservation {
+    sender: TaskNotificationSender,
 }
 
 impl core::fmt::Debug for TaskNotification {
@@ -85,6 +95,10 @@ impl TaskNotificationSender {
     /// A successful send publishes a value; it does not guarantee when the
     /// target will be scheduled or that a later send will not overwrite it.
     pub fn send_from_isr(&self, value: u32) -> Result<(), TaskNotificationError> {
+        self.publish(value, false).map(|_| ())
+    }
+
+    fn publish(&self, value: u32, reserved: bool) -> Result<Option<u64>, TaskNotificationError> {
         let generation = {
             let mut state = self
                 .target
@@ -94,13 +108,13 @@ impl TaskNotificationSender {
             if self.target.state() == ThreadState::Exited {
                 return Err(TaskNotificationError::Exited);
             }
+            if state.reserved != reserved {
+                return Err(TaskNotificationError::Busy);
+            }
             state.pending = Some(value);
             state.waiting
         };
-        if let Some(generation) = generation {
-            wake_exact_park(&self.target, generation);
-        }
-        Ok(())
+        Ok(generation.filter(|generation| wake_exact_park(&self.target, *generation)))
     }
 }
 
@@ -110,6 +124,7 @@ impl TaskNotification {
             state: IrqTicketLock::new(Slot {
                 pending: None,
                 waiting: None,
+                reserved: false,
             }),
         }
     }
@@ -138,6 +153,24 @@ impl TaskNotification {
         Ok(current::current_thread_handle()?.notification_sender())
     }
 
+    /// Reserve the current task's empty inbox until the returned lease is dropped.
+    pub fn reserve() -> Result<TaskNotificationReservation, TaskNotificationError> {
+        current::validate_blocking_context()?;
+        let sender = current::current_thread_handle()?.notification_sender();
+        {
+            let mut slot = sender
+                .target
+                .notification
+                .state
+                .lock(IrqGuardSource::TaskNotificationTicket);
+            if slot.reserved || slot.pending.is_some() {
+                return Err(TaskNotificationError::Busy);
+            }
+            slot.reserved = true;
+        }
+        Ok(TaskNotificationReservation { sender })
+    }
+
     /// Consumes a pending value or waits for one on the current task's slot.
     /// `None` waits indefinitely; a zero timeout checks once without parking.
     ///
@@ -147,18 +180,29 @@ impl TaskNotification {
     /// before taking a value, leaving it pending. An invalid blocking context
     /// returns [`TaskNotificationError::Task`] even for a zero timeout.
     pub fn wait(timeout: Option<Duration>) -> Result<u32, TaskNotificationError> {
+        Self::wait_inner(timeout, None)
+    }
+
+    fn wait_inner(
+        timeout: Option<Duration>,
+        owner: Option<&Arc<ThreadCore>>,
+    ) -> Result<u32, TaskNotificationError> {
         current::validate_blocking_context()?;
         let poll = timeout == Some(Duration::ZERO);
         let deadline = timeout
             .filter(|_| !poll)
             .map(|duration| task_runtime::monotonic_now().deadline_after(duration));
         let current = current::current_thread_handle()?;
-        let slot = &current.runtime_core_arc().notification;
+        let core = current.runtime_core_arc();
+        if owner.is_some_and(|target| !Arc::ptr_eq(target, core)) {
+            return Err(TaskNotificationError::Busy);
+        }
+        let slot = &core.notification;
         loop {
             if let Some(value) = slot
                 .state
                 .lock(IrqGuardSource::TaskNotificationTicket)
-                .take_before(deadline)?
+                .take_before(deadline, owner.is_some())?
             {
                 return Ok(value);
             }
@@ -170,7 +214,7 @@ impl TaskNotification {
             };
             let ready = {
                 let mut state = slot.state.lock(IrqGuardSource::TaskNotificationTicket);
-                let ready = state.take_before(deadline);
+                let ready = state.take_before(deadline, owner.is_some());
                 if ready == Ok(None) {
                     state.waiting = Some(park.generation());
                 }
@@ -192,11 +236,51 @@ impl TaskNotification {
     }
 }
 
+impl TaskNotificationReservation {
+    /// Wait on the reserved inbox (only its owning task can wait).
+    pub fn wait(&self, timeout: Option<Duration>) -> Result<u32, TaskNotificationError> {
+        TaskNotification::wait_inner(timeout, Some(&self.sender.target))
+    }
+
+    /// Observe the registered exact park of this wait, if any.
+    pub fn waiting_park(&self) -> Option<u64> {
+        self.sender
+            .target
+            .notification
+            .state
+            .lock(IrqGuardSource::TaskNotificationTicket)
+            .waiting
+    }
+
+    /// Publish from IRQ or task context. Returns the park generation if the
+    /// scheduler accepted the exact wake, or `None` for a pending value alone.
+    pub fn notify(&self, value: u32) -> Result<Option<u64>, TaskNotificationError> {
+        self.sender.publish(value, true)
+    }
+}
+
+impl Drop for TaskNotificationReservation {
+    fn drop(&mut self) {
+        let mut slot = self
+            .sender
+            .target
+            .notification
+            .state
+            .lock(IrqGuardSource::TaskNotificationTicket);
+        slot.pending = None;
+        slot.reserved = false;
+    }
+}
+
 impl Slot {
     fn take_before(
         &mut self,
         deadline: Option<MonotonicDeadline>,
+        reserved: bool,
     ) -> Result<Option<u32>, TaskNotificationError> {
+        if self.reserved != reserved {
+            return Err(TaskNotificationError::Busy);
+        }
         if deadline.is_some_and(|deadline| task_runtime::monotonic_now().reached(deadline)) {
             return Err(TaskNotificationError::Timeout);
         }

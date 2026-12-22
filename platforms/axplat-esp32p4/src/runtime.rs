@@ -330,14 +330,11 @@ impl IrqIf for IrqIfImpl {
             clic::set_local_line(TIMER_IRQ, enabled);
             return Ok(());
         }
-        if irq == crate::peripheral_irq::UART0_IRQ {
-            crate::peripheral_irq::check_uart_target(ax_plat::percpu::this_cpu_id())?;
-            clic::set_local_line(crate::peripheral_irq::UART0_LINE, enabled);
-            // The requester may enable the UART source from another hart next.
-            unsafe { asm!("fence iorw, iorw", options(nostack)) };
-            return Ok(());
-        }
-        Err(IrqError::Unsupported)
+        let line = crate::peripheral_irq::check_target(irq, ax_plat::percpu::this_cpu_id())?;
+        clic::set_local_line(line, enabled);
+        // The requester may enable the device source from another hart next.
+        unsafe { asm!("fence iorw, iorw", options(nostack)) };
+        Ok(())
     }
 
     fn set_trigger(_irq: IrqId, _trigger: IrqTrigger) -> Result<(), IrqError> {
@@ -345,10 +342,8 @@ impl IrqIf for IrqIfImpl {
     }
 
     fn set_affinity(irq: IrqId, affinity: IrqAffinity) -> Result<(), IrqError> {
-        if irq == crate::peripheral_irq::UART0_IRQ
-            && let IrqAffinity::Fixed(cpu) = affinity
-        {
-            return crate::peripheral_irq::check_uart_target(cpu.0);
+        if let IrqAffinity::Fixed(cpu) = affinity {
+            return crate::peripheral_irq::check_target(irq, cpu.0).map(|_| ());
         }
         Err(IrqError::Unsupported)
     }
@@ -366,8 +361,7 @@ impl IrqIf for IrqIfImpl {
             ax_plat::irq::dispatch_irq_on(irq, cpu, origin);
             return Some(irq);
         }
-        if vector.0 == crate::peripheral_irq::UART0_LINE {
-            let irq = crate::peripheral_irq::UART0_IRQ;
+        if let Some(irq) = crate::peripheral_irq::irq_for_line(vector.0) {
             ax_plat::irq::dispatch_irq_on(irq, cpu, origin);
             return Some(irq);
         }
@@ -485,7 +479,7 @@ pub(super) unsafe fn init_trap() {
 
 extern "C" fn trap_handler(frame: &TrapFrame) {
     let irq = frame.mcause & 0x3f;
-    let known = irq == TIMER_IRQ || irq == crate::peripheral_irq::UART0_LINE;
+    let known = irq == TIMER_IRQ || crate::peripheral_irq::irq_for_line(irq).is_some();
     #[cfg(feature = "smp")]
     let known = known || irq == smp::MSIP_IRQ;
     if frame.mcause >> 31 != 0 && known {

@@ -74,6 +74,10 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 P4 只保留默认双核累计镜像（无参数 `scripts/p4/build-cumulative.sh`），不再提供 `--demo` 或 `--fast-demo`；历史快速模式的日志与哈希保留在[#49 记录](../../../project/evidence/p4-bsp/49/functional.md)，但旧快速镜像文件已按单镜像规则删除，唯一归档镜像为 `project/evidence/p4-bsp/p4-cumulative-smp.bin`。`#51` 的 poll/IRQ bench 仍只作显式临时构建，不归档第二份交付镜像。
 
 
+### 片内 GDMA（#55）
+
+在默认累计镜像的串口发送 `dma test`，等 `P4_DMA_TEST result=PASS` 后发送 `status`。用例覆盖 63 B、4095 B、4133 B（4092 + 41）、屏蔽完成 IRQ 触发的超时和随后的重试。成功用例将同一请求的 park、实际 IRQ 接收核和任务恢复核关联；双核默认中断在 hart 1，提交和恢复在 hart 0。受控超时没有完成通知，待确认硬件已交还描述符才释放缓冲。`p4_gdma::copy` 供任务直接使用：只搬 BSP 独占的片内 SRAM 窗口、不退回 CPU 复制，不能证明硬件停止时隔离通道至重启。
+
 ## 单板实时性对照模式（#51，待签收）
 
 `scripts/p4/build-cumulative.sh --uart-bench-irq` 与 `--uart-bench-poll` 使用独立 `p4-uart-bench` 配置分别构建中断/轮询 bench 镜像：不跑累计自检或 blinky，保留固定在 CPU0、优先级 1 的 UART 任务和同核同优先级观测任务；每组 10 ms 绝对周期、1000 个释放点，样本只存静态内存，收到 `bench report` 后输出 `P4_BENCH_REPORT` / `P4_BENCH_RX`。轮询模式每 2 ms 读 UART0 并用平台溢出探针报告 `RxItem::Overrun`；中断模式复用 `take_input()`。主机脚本 `scripts/p4/uart-bench-check.ps1` 回放空闲、450 条 20 ms 匀速编号命令、400 条单次突发 + 20 条顺序恢复，并单独输出主机往返（不是 IRQ 时延）和超时计数。结果、边界、#49 启动对照及 #23/#41 链接见 [#51 记录](../../../project/evidence/p4-bsp/51/performance.md)。该模式只测 UART0+SYSTIMER，不替代默认累计镜像或其他外设验收；构建入口见 `scripts/p4/build-cumulative.sh` 与 `scripts/p4/uart-bench-check.ps1`。

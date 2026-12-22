@@ -7,6 +7,8 @@ pub(crate) enum Command<'a> {
     Help,
     #[cfg(feature = "p4-demo-console")]
     Demo(&'a str),
+    #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+    DmaTest,
     #[cfg(feature = "p4-demo-console")]
     Watch(u8),
     #[cfg(feature = "p4-demo-console")]
@@ -94,6 +96,8 @@ fn parse(bytes: &[u8]) -> Command<'_> {
         }
         #[cfg(feature = "p4-demo-console")]
         ("watch", "") => Command::Watch(5),
+        #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+        ("dma", "test") => Command::DmaTest,
         #[cfg(feature = "p4-demo-console")]
         ("watch", arg) => match arg.parse() {
             Ok(n @ 1..=10) => Command::Watch(n),

@@ -35,12 +35,13 @@ pub(crate) fn wake_wait_claim_from_task(
 
 /// Delivers a waiter's exact ordinary park without a sticky wake to a later
 /// park. The stack-local claim is never retained by the scheduler.
-pub(crate) fn wake_exact_park(core: &Arc<ThreadCore>, generation: u64) {
+pub(crate) fn wake_exact_park(core: &Arc<ThreadCore>, generation: u64) -> bool {
     #[cfg(feature = "host-test")]
     crate::testing::run_before_exact_wake_hook();
     let claim = WaitWakeClaim::new(core.id(), generation);
     assert!(claim.select());
-    let _ = deliver_wait_claim(core, &claim, crate::thread::WakeIntent::Normal);
+    deliver_wait_claim(core, &claim, crate::thread::WakeIntent::Normal)
+        == WaitWakeDelivery::Delivered
 }
 
 fn deliver_wait_claim(

@@ -75,6 +75,37 @@ fn task_notification_keeps_zero_and_overwrites_unread_values() {
 }
 
 #[test]
+fn notification_reservation_isolates_pending_values_and_releases_the_inbox() {
+    let _serial = test_lock();
+    init_main();
+    let sender = TaskNotification::current_sender().unwrap();
+    let poll = Some(Duration::ZERO);
+    sender.send(7).unwrap();
+    assert!(matches!(
+        TaskNotification::reserve(),
+        Err(TaskNotificationError::Busy)
+    ));
+    assert_eq!(TaskNotification::wait(poll), Ok(7));
+
+    let inbox = TaskNotification::reserve().unwrap();
+    assert_eq!(inbox.notify(42), Ok(None));
+    assert_eq!(sender.send(9), Err(TaskNotificationError::Busy));
+    assert_eq!(
+        TaskNotification::wait(poll),
+        Err(TaskNotificationError::Busy)
+    );
+    assert_eq!(inbox.wait(poll), Ok(42));
+    inbox.notify(43).unwrap();
+    drop(inbox);
+    assert_eq!(
+        TaskNotification::wait(poll),
+        Err(TaskNotificationError::Timeout)
+    );
+    sender.send(9).unwrap();
+    assert_eq!(TaskNotification::wait(poll), Ok(9));
+}
+
+#[test]
 fn task_notification_wakes_a_blocked_owner_and_rejects_sends_after_exit() {
     let _serial = test_lock();
     init_main();

@@ -185,6 +185,8 @@ pub(super) fn reply(command: &str) {
                 };
                 println!("Boot checks: scheduler PASS, timers PASS, FreeRTOS demo {freertos}.");
             }
+            #[cfg(not(feature = "p4-uart-bench"))]
+            super::dma::status();
         }
         "freertos" => {
             let received = blinks();

@@ -43,7 +43,9 @@ pub use rt_rwlock::{RtSpinRwLock, RtSpinRwLockReadGuard, RtSpinRwLockWriteGuard}
 use rt_spin::RtCriticalGuard;
 pub use rt_spin::{RtSpinLock, RtSpinLockGuard};
 pub use rwsem::{RwSemaphore, RwSemaphoreBackend, RwSemaphoreReadGuard, RwSemaphoreWriteGuard};
-pub use task_notification::{TaskNotification, TaskNotificationError, TaskNotificationSender};
+pub use task_notification::{
+    TaskNotification, TaskNotificationError, TaskNotificationReservation, TaskNotificationSender,
+};
 #[cfg(feature = "lockdep")]
 pub use {
     self::lockdep::LockSubclass, self::lockdep::dump_lockdep_trace,

@@ -90,6 +90,10 @@ mod interrupt_bootstrap;
 mod ipi_delivery;
 /// IRQ resolution, IPI notification, and coalescing worker-signal utilities.
 pub mod irq;
+#[cfg(all(feature = "esp32p4", target_arch = "riscv32"))]
+pub mod p4_gdma;
+#[cfg(any(all(feature = "esp32p4", target_arch = "riscv32"), test))]
+mod p4_gdma_state;
 mod raw_console;
 mod registers;
 pub mod serial;

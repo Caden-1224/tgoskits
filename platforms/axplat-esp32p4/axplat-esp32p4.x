@@ -7,6 +7,9 @@ VM_LOAD_ADDRESS = 0x40000000;
 
 MEMORY {
     FLASH (rx) : ORIGIN = 0x40000000, LENGTH = 16M
+    /* Optional L2 SRAM below the ordinary 512 KiB-cache-safe RAM. GDMA
+     * checks the ROM's cache partition before the CPU or device uses it. */
+    DMA_RAM (rw) : ORIGIN = 0x4ff7d000, LENGTH = 12K
     RAM (rwx) : ORIGIN = 0x4ff80000, LENGTH = 0x296b0
 }
 
@@ -73,11 +76,15 @@ SECTIONS {
     __kernel_code_end = ALIGN(__cpu1_stack_top, 4096);
     __heap_limit = (ORIGIN(RAM) + LENGTH(RAM)) & ~4095;
     _end = __kernel_code_end;
+    .dma (NOLOAD) : ALIGN(128) {
+        *(.dma.p4_gdma)
+    } > DMA_RAM :NONE
     /DISCARD/ : { *(.eh_frame .eh_frame_hdr .comment .note .note.*) }
 }
 
 ASSERT(_head == ORIGIN(FLASH) + 8, "ROM direct boot enters at flash offset 8")
 ASSERT(__kernel_code_end + 64K <= __heap_limit, "not enough L2 RAM for the scheduler")
+ASSERT(ORIGIN(DMA_RAM) + LENGTH(DMA_RAM) <= ORIGIN(RAM), "GDMA overlaps kernel RAM")
 ASSERT(__CPU_LOCAL_AREA_PREFIX == ADDR(.percpu.template), "CPU area prefix is not first")
 ASSERT(__CPU_LOCAL_TEMPLATE_END + 1 == ADDR(.percpu.template) + SIZEOF(.percpu.template),
        "CPU area end sentinel must follow every template object")

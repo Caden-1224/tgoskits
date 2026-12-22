@@ -6,6 +6,10 @@ mod clic;
 #[cfg(feature = "arceos")]
 mod console_irq;
 #[cfg(feature = "arceos")]
+pub mod gdma;
+#[cfg(feature = "arceos")]
+mod gdma_plan;
+#[cfg(feature = "arceos")]
 mod peripheral_irq;
 
 use core::{hint::spin_loop, ptr::without_provenance_mut};

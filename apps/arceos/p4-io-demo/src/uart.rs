@@ -155,6 +155,12 @@ fn ticker() {
         deadline += Duration::from_millis(TICK_PERIOD_MS);
         thread::sleep_until(deadline);
         let resumed = ax_monotonic_time();
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        ax_runtime::p4_gdma::release_test_irq();
         let latency = resumed.saturating_sub(deadline);
         if IN_ECHO.load(Ordering::Relaxed) {
             ECHOES.record(latency);
@@ -271,6 +277,12 @@ pub(super) fn serve() -> ! {
         transport,
         input.as_ref().map(|input| input.event_waker()),
     );
+    #[cfg(all(
+        target_arch = "riscv32",
+        feature = "p4-demo-console",
+        not(feature = "p4-uart-bench")
+    ))]
+    super::dma::init();
     // Publish readiness only after the observer has been registered. The
     // benchmark owns the static slot and initializes its own sampler below.
     if !cfg!(feature = "p4-uart-bench") {
@@ -524,6 +536,12 @@ fn reply(command: Command<'_>, received: Duration) {
                 "Experiment: devices | tasks | exp start idle|burst | exp status | stop | exp \
                  export"
             );
+            #[cfg(all(
+                target_arch = "riscv32",
+                feature = "p4-demo-console",
+                not(feature = "p4-uart-bench")
+            ))]
+            println!("DMA: dma test | status");
             #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
             if let Some(at_ns) = first_help_ns {
                 let ready_ns = CONSOLE_READY_NS.load(Ordering::Acquire);
@@ -537,6 +555,18 @@ fn reply(command: Command<'_>, received: Duration) {
         }
         #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
         Command::Demo(command) => super::demo::reply(command),
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        Command::DmaTest => super::dma::start(),
+        #[cfg(all(
+            not(target_arch = "riscv32"),
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        Command::DmaTest => respond("ERR ", format_args!("P4_REQUIRED"), received),
         #[cfg(all(feature = "p4-demo-console", not(target_arch = "riscv32")))]
         Command::Demo(_) => respond("ERR ", format_args!("P4_REQUIRED"), received),
         #[cfg(feature = "p4-demo-console")]

@@ -280,11 +280,13 @@ fn copy_inner(
         }
     };
     channel.buffers(fill).expect("prepared, not started");
-    let start = monotonic_time();
-    let deadline = MonotonicDeadline::from_duration(start.saturating_add(timeout));
-    let submit_hart = percpu::this_cpu_id();
-    let generation = {
+    let (generation, start, deadline, submit_hart, started) = {
+        // Publish the request and start without a scheduling gap. A short
+        // transfer deadline must not elapse while allocating the timer entry.
         let mut state = STATE.lock_irqsave();
+        let start = monotonic_time();
+        let deadline = MonotonicDeadline::from_duration(start.saturating_add(timeout));
+        let submit_hart = percpu::this_cpu_id();
         let generation = state.request.begin();
         state.active = Some(Active {
             generation,
@@ -299,25 +301,18 @@ fn copy_inner(
             irq: None,
             notifications: 0,
         });
-        generation
+        let started = !timeout.is_zero() && channel.start(delivery == Delivery::Normal);
+        (generation, start, deadline, submit_hart, started)
     };
-    let Ok(timer) = register_kernel_timer(deadline, Box::new(move |_| expire(generation))) else {
-        let mut state = STATE.lock_irqsave();
-        state.request.retire(generation);
-        let active = state.active.take();
-        state.channel = Some(channel);
-        drop(state);
-        drop(active);
-        return Err(Error::Timer);
-    };
-    let (started, cache_ok) = {
-        let state = STATE.lock_irqsave();
-        let can_start = state.request.pending(generation)
-            && ax_hal::time::monotonic_time_nanos() < deadline.as_nanos();
-        let started = can_start && channel.start(delivery == Delivery::Normal);
-        (started, !can_start || started)
-    };
-    let received = cache_ok && slot.wait(None) == Ok(generation);
+    // An IRQ may publish completion before registration or the first wait.
+    // The reserved inbox retains it and a racing callback cannot win twice.
+    let timer =
+        started.then(|| register_kernel_timer(deadline, Box::new(move |_| expire(generation))));
+    if timeout.is_zero() {
+        expire(generation);
+    }
+    let received =
+        (matches!(timer, Some(Ok(_))) || timeout.is_zero()) && slot.wait(None) == Ok(generation);
     let resumes_hart = percpu::this_cpu_id();
     let resumes_ns = ax_hal::time::monotonic_time_nanos();
     let (outcome, active) = {
@@ -328,7 +323,9 @@ fn copy_inner(
             state.active.take().expect("active GDMA request"),
         )
     };
-    let _ = cancel_kernel_timer(timer);
+    if let Some(Ok(timer)) = &timer {
+        let _ = cancel_kernel_timer(*timer);
+    }
     if started && !channel.retire(tail, active.eof_seen, active.error_seen) {
         STATE.lock_irqsave().isolated = true;
         return Err(Error::Isolated);
@@ -339,8 +336,11 @@ fn copy_inner(
             .expect("retired");
     }
     STATE.lock_irqsave().channel = Some(channel);
-    if !cache_ok {
+    if !started && !timeout.is_zero() {
         return Err(Error::Cache);
+    }
+    if matches!(timer, Some(Err(_))) {
+        return Err(Error::Timer);
     }
     let result = match outcome {
         Some(Outcome::RxEof) => ResultKind::Copied,

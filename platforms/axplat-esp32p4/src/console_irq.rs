@@ -9,11 +9,6 @@ use ax_plat::console::ConsoleIrqEvent;
 
 use crate::{UART0, read_reg, write_reg};
 
-/// CLIC line reserved for the console. Lines 3/7 and 16..48 are reset at boot.
-pub(crate) const UART_IRQ: usize = 17;
-
-const UART_SOURCE: u32 = 31;
-const UART_ROUTE_CORE0: usize = 0x500d_6000 + 4 * UART_SOURCE as usize; // CORE0_UART0_INTR_MAP_REG
 const INT_RAW: usize = UART0 + 0x04;
 const INT_ST: usize = UART0 + 0x08;
 const INT_ENA: usize = UART0 + 0x0c;
@@ -30,19 +25,13 @@ const RXFIFO_OVF: u32 = 1 << 4;
 const RXFIFO_TOUT: u32 = 1 << 8;
 const RX_EVENTS: u32 = RXFIFO_FULL | RXFIFO_TOUT | PARITY_ERROR | FRAME_ERROR | RXFIFO_OVF;
 
-/// One byte per full interrupt keeps wake latency below the line rate; the
-/// timeout also delivers a short, unterminated line without waiting for a
-/// second byte. Twenty bit-times are about two characters at 115200 8N1.
-const FIFO_FULL_THRESHOLD: u32 = 1;
+/// Batch a continuous stream, leaving 96 FIFO slots for interrupt latency.
+/// The idle timeout still delivers short commands and the final partial batch.
+const FIFO_FULL_THRESHOLD: u32 = 32;
 const RX_TIMEOUT_BITS: u32 = 20;
 const RXFIFO_RST: u32 = 1 << 22;
 
-pub(crate) fn route() {
-    write_reg(UART_ROUTE_CORE0, UART_IRQ as u32);
-}
-
 pub(crate) fn enable() {
-    route();
     // Do not clear pending RX status here: a FIFO overflow that happened while
     // the source was throttled (INT_ENA off) must reach handle_irq(), where it
     // triggers the RX FIFO reset. Initialization disables the source first,

@@ -61,7 +61,13 @@ scripts/p4/check-cumulative.sh cumulative-serial.log
 
 ## 串口交互
 
-115200 波特，UTF-8，每行最多 128 字节（不含 LF 或 CRLF）。默认镜像先执行完整累计自检（约 90–96 秒，启动过程输出 `P4_BOOT_PROGRESS step=1/7..6/7` 进度标记，并明确提示“约 90 秒后进入控制台”），随后输出 `Serial console ready (uart0-rx-irq)` 与 `P4_UART_READY`。等 `P4_UART_READY` 和 `UART_SCHED mode=idle` 后再发送 `help` 或 `echo <文本>`，收到回复后再发下一条。`reply_us` 从读到换行的那批数据开始计时，到提交首字节为止，不是 PC 往返延迟。请求窗口仅统计回显期间的周期唤醒。
+115200 波特，UTF-8，每行最多 128 字节（不含 LF 或 CRLF）。默认镜像先执行完整累计自检（约 90–96 秒，启动过程输出 `P4_BOOT_PROGRESS step=1/7..6/7` 进度标记，并明确提示“约 90 秒后进入控制台”），随后输出 `Serial console ready (uart0-rx-irq)` 与 `P4_UART_READY`。收到 `P4_UART_READY` 即可发送 `help` 或 `echo <文本>`（空闲基准另等 `UART_SCHED mode=idle`），收到回复后再发下一条。`reply_us` 从读到换行的那批数据开始计时，到提交首字节为止，不是 PC 往返延迟。请求窗口仅统计回显期间的周期唤醒。
+
+### 双核 UART 中断路由与唤醒
+
+默认 A。用 `P4_UART_GROUP=B scripts/p4/build-cumulative.sh` 或 `P4_UART_GROUP=C scripts/p4/build-cumulative.sh` 构建对照，单核只支持 A。A、B、C 的 UART0 中断 / RX worker / 前台消费者分别在 0/0/0、1/1/1、1/1/0。路由只在启动期选择，认领后不支持迁移。启用新外设时必须在 BSP 显式添加源、独占线路和认领状态，不能传任意矩阵地址。
+
+刷入匹配配置后运行 `scripts/p4/experiment.ps1 -Port COM5 -Group A -Rounds 1 -ResetBoard`（替换实际组别）。READY 后依次查询 `devices`、`tasks`、`help`、`status`、`stop`。`P4_WAKE` 首个完整样本在本次启动内冻结：`event` 为成功发布批次，`task`、`park`、`target`、`hart` 按 worker、消费者排列；`ns` 依次为 RX 发布、通知、worker 入队、切入、广播、消费者入队、切入。末尾三个数为 pending、合并和未引发入队的非 pending 通知计数。`None` 不证明阻塞恢复；没有配对的物理 IPI 打点，不从时间差推断 IPI 延迟。脚本在首轮连续命令之后另查阻塞样本，再跑空闲及突发各一轮；撤载后回显成功不代表突发无损。可用[实验面板](../../../scripts/p4/monitor/README.md)回放原始日志。
 
 默认镜像通过 `p4-demo-console`（由 `p4-freertos` 自动启用）同时提供完整累计验收记录和交互命令，不再区分快速镜像：`help`、`echo <文本>`、`status`、`freertos`、`watch 1..10`、`timer 1..60`、`stop`、`timing`、`wake`。交互中的 `watch`/`timer` 与静态 ticker 并行工作，`stop` 可取消活动 watch 或倒计时；溢出时输出一行 `P4_UART_RX_OVERFLOW discarded_partial_line`，丢弃余下残行直到下一个 LF 后恢复正常命令。`scripts/p4/uart-live-check.ps1` 覆盖 help/status/watch/timer/stop 与跨睡眠边界分片，`scripts/p4/uart-overflow-check.ps1`覆盖 4096 B 突发恢复，`scripts/p4/boot-console.ps1` 记录冷启动到 READY/首次 help 的时间。
 

@@ -39,6 +39,10 @@ ArceOS 直启时，ROM/二级 bootloader 已完成 UART0 的引脚、时钟和 1
 
 2026-12-14 历史实板结果（快速模式已按单镜像规则移除，仅保留日志/哈希）：原快速镜像在 COM5 冷启动 5/5 成功，首次有效 `help` 回复中位数 5327.2 ms（#47 基线 93532.0 ms）；默认双核完整自检、单核完整自检和硬浮点 CGU=1 启动分别通过。注意存在一个布局敏感启动问题：多一个格式化参数构建出的 `54d1b31f...` 镜像会卡在启动阶段，已回退并保留[拒绝记录](../../project/evidence/p4-bsp/49/reproduction/rejected-54d1.md)，根因仍 open。
 
+### #54 启动期外设中断路由
+
+双核累计镜像默认仍走 CPU0。`set_peripheral_irq_target(source, cpu)` 只接受已登记的源（当前 UART0，31）和在线核；`set_uart_irq_target` 是其快捷入口。驱动屏蔽设备源后由 `claim_uart_irq` 一次性断开另一核、写入目标核矩阵（CPU0 `0x500d_607c`，CPU1 `0x500d_687c`），注册单核 `PerCpu` action 并在该核开启 CLIC 17，RX worker 创建后才开设备源。再次认领或认领后换核返回 `Busy`。`rearm` 只开源，不改矩阵。RX FIFO 满阈值为 32，短命令靠空闲超时送达。双核累计控制台另有 `devices`、`tasks` 和 `exp`；显式指定组别时 IRQ 初始化失败不会回退轮询。参见[实板对照](../../apps/arceos/p4-io-demo/README.md#双核-uart-中断路由与唤醒)。
+
 ## CLIC 单源中断探针（仅 v3.x）
 
 复用相同的镜像和启动流程，设置 `P4_PROBE=clic` 选择 `p4-clic`。默认仍然构建 `p4-hello`。

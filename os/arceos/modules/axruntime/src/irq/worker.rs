@@ -34,6 +34,17 @@ impl FixedIrqWorkerSignal {
         let _result = self.doorbell.notify();
     }
 
+    #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32"))]
+    pub(crate) fn notify_rx(&self) {
+        use ax_task::{diagnostics::rx_wake, sync::irq::IrqNotifyResult};
+        // The only producer and consumer share the IRQ hart, so the worker
+        // cannot clear this bit between the observation and the notification.
+        let merged = self.doorbell.is_pending();
+        rx_wake::signal();
+        let pending = self.doorbell.notify() == IrqNotifyResult::Pending;
+        rx_wake::signalled(pending, merged);
+    }
+
     /// Consumes one coalesced notification on the signal's fixed worker.
     pub fn wait(&self) -> Result<(), TaskError> {
         self.current_waiter()?.irq.wait(&self.doorbell)

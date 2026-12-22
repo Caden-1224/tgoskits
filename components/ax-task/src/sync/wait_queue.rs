@@ -290,6 +290,16 @@ impl WaitQueue {
         let mut delivered = false;
         while let Some(node) = selected {
             if node.claim.select() {
+                #[cfg(all(
+                    feature = "rx-wake-trace",
+                    target_arch = "riscv32",
+                    target_os = "none"
+                ))]
+                crate::diagnostics::rx_wake::selected(
+                    self,
+                    node.claim.thread(),
+                    node.claim.park_generation(),
+                );
                 match node.wake.deliver_wait_claim_from_task(&node.claim, intent) {
                     WaitWakeDelivery::Delivered if !broadcast => {
                         delivered = true;

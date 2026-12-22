@@ -49,6 +49,8 @@ pub struct SwitchInCompletion {
         target_os = "none"
     ))]
     incoming: Option<ThreadId>,
+    #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32", target_os = "none"))]
+    rx_incoming: Option<(ThreadId, u64)>,
 }
 
 struct SwitchInHook {
@@ -68,6 +70,8 @@ impl SwitchInCompletion {
             target_os = "none"
         ))]
         incoming: None,
+        #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32", target_os = "none"))]
+        rx_incoming: None,
     };
 
     #[inline(always)]
@@ -88,6 +92,10 @@ impl SwitchInCompletion {
             });
         }
         self.trace_wake = trace_wake;
+        #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32", target_os = "none"))]
+        {
+            self.rx_incoming = Some((core.id(), core.park_generation()));
+        }
         #[cfg(all(
             feature = "wake-latency-probe",
             target_arch = "riscv32",
@@ -118,6 +126,10 @@ impl SwitchInCompletion {
         // Kernel-only incoming threads must also complete the notification.
         // Capture retained no task pointer; this static callback may now wake
         // its service thread without recursively acquiring the outgoing rq.
+        #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32", target_os = "none"))]
+        if let Some((id, generation)) = self.rx_incoming {
+            crate::diagnostics::rx_wake::incoming(id, generation);
+        }
         if let Some(wake) = self.trace_wake {
             wake();
         }

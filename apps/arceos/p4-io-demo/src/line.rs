@@ -11,6 +11,12 @@ pub(crate) enum Command<'a> {
     Watch(u8),
     #[cfg(feature = "p4-demo-console")]
     Alarm(u8),
+    #[cfg(all(
+        feature = "p4-demo-console",
+        feature = "smp",
+        not(feature = "p4-uart-bench")
+    ))]
+    Experiment(&'a str),
     #[cfg(feature = "p4-uart-bench")]
     Bench(&'a str),
     Echo(&'a str),
@@ -98,6 +104,12 @@ fn parse(bytes: &[u8]) -> Command<'_> {
             Ok(n @ 1..=60) => Command::Alarm(n),
             _ => Command::Error("USE timer 1..60"),
         },
+        #[cfg(all(
+            feature = "p4-demo-console",
+            feature = "smp",
+            not(feature = "p4-uart-bench")
+        ))]
+        ("devices" | "tasks", "") | ("exp" | "load", _) => Command::Experiment(line),
         #[cfg(feature = "p4-uart-bench")]
         ("bench", "") => Command::Error("USE_BENCH_START_OR_REPORT"),
         #[cfg(feature = "p4-uart-bench")]
@@ -180,6 +192,35 @@ mod tests {
             assert_eq!(line.push(b'\n'), Some(Command::Help));
         }
     }
+
+    #[cfg(all(
+        feature = "p4-demo-console",
+        feature = "smp",
+        not(feature = "p4-uart-bench")
+    ))]
+    #[test]
+    fn fragmented_load_and_control_frames_stay_separate() {
+        let mut line = Line::new();
+        for (fragment, expected) in [
+            ("exp start burst\r", None),
+            ("\n", Some(Command::Experiment("exp start burst"))),
+            ("lo", None),
+            ("ad 3 004\n", Some(Command::Experiment("load 3 004"))),
+            ("stop\n", Some(Command::Demo("stop"))),
+            ("devices extra\n", Some(Command::Error("UNKNOWN_COMMAND"))),
+            ("tasks\n", Some(Command::Experiment("tasks"))),
+        ] {
+            for (i, byte) in fragment.bytes().enumerate() {
+                let command = line.push(byte);
+                if i + 1 == fragment.len() {
+                    assert_eq!(command, expected);
+                } else {
+                    assert_eq!(command, None);
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "p4-uart-bench")]
     #[test]
     fn bench_commands_keep_start_and_report_arguments() {

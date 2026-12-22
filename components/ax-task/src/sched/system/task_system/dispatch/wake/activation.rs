@@ -173,6 +173,8 @@ impl TaskSystem {
             run_queue.enqueue_task(queued, EnqueueReason::Wake, current_fair)
         };
         sched.placement.activate(target);
+        #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32", target_os = "none"))]
+        crate::diagnostics::rx_wake::ready(core.id(), core.park_generation(), target.as_usize());
         #[cfg(feature = "wake-latency-probe")]
         crate::diagnostics::wake_latency::record_ready(core.id());
 

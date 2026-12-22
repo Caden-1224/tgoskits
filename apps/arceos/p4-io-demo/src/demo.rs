@@ -43,6 +43,11 @@ pub(super) struct Live {
 }
 
 impl Live {
+    #[cfg(all(feature = "smp", not(feature = "p4-uart-bench")))]
+    pub(super) fn active(&self) -> bool {
+        self.remaining != 0 || self.alarm.is_some()
+    }
+
     pub(super) fn watch(&mut self, n: u8) {
         self.last_rx = blinks();
         self.remaining = n;
@@ -100,7 +105,9 @@ impl Live {
             next = Some(deadline.saturating_sub(now).max(Duration::from_millis(1)));
         }
         if self.remaining != 0 {
-            let poll = Duration::from_millis(10);
+            // Blinky publishes once per second. Frequent FIFO console wakes
+            // can starve the lower-priority sender on the same hart.
+            let poll = Duration::from_millis(200);
             next = Some(next.map_or(poll, |current| current.min(poll)));
         }
         next

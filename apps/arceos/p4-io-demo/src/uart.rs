@@ -11,9 +11,26 @@ use ax_std::{
     time::Duration,
 };
 
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "smp",
+    feature = "p4-demo-console",
+    not(feature = "p4-uart-bench")
+))]
+use super::experiment;
 use super::line::{Command, LINE_LIMIT, Line};
 
-const UART_PRIORITY: u8 = 1;
+// Drain the bounded queue ahead of the RX worker and the FIFO 1 timer service.
+const UART_PRIORITY: u8 = if cfg!(all(
+    feature = "smp",
+    feature = "p4-demo-console",
+    not(feature = "p4-uart-bench")
+)) {
+    3
+} else {
+    1
+};
+
 const TICKER_PRIORITY: u8 = 10;
 #[cfg(not(feature = "p4-static-ticker"))]
 const UART_TICKER_STACK_SIZE: usize = if cfg!(feature = "p4-freertos") {
@@ -122,10 +139,19 @@ impl WakeWindow {
     }
 }
 
-// Samples 10 ms deadline wake latency after the READY handshake.
+// Samples 10 ms deadline wake latency.
 fn ticker() {
     let mut deadline = ax_monotonic_time();
     loop {
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "smp",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        if experiment::observe() {
+            deadline = ax_monotonic_time();
+        }
         deadline += Duration::from_millis(TICK_PERIOD_MS);
         thread::sleep_until(deadline);
         let resumed = ax_monotonic_time();
@@ -140,36 +166,44 @@ fn ticker() {
     }
 }
 
-/// Starts the wake ticker once, after the READY handshake.
+/// Starts the wake ticker once, before advertising the console.
 pub(super) fn start_ticker() {
     if TICKER_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
     #[cfg(feature = "p4-static-ticker")]
-    {
-        // The SMP default image runs the FreeRTOS demo tasks and the IRQ console;
-        // the remaining heap cannot hold a second heap-backed task. The ticker
-        // is a leaf task, so give it the reserved static slot instead.
+    let handle = {
+        // Leave the remaining heap for the FreeRTOS demo and IRQ console.
         use ax_runtime::task::sched::{CpuId, RtPriority};
-        let handle = ax_runtime::thread::spawn_static(
+        ax_runtime::thread::spawn_static(
             "uart-ticker",
             CpuId::new(0),
             RtPriority::new(TICKER_PRIORITY).unwrap(),
             ticker,
         )
-        .expect("spawn static uart ticker");
-        core::mem::forget(handle);
-    }
+        .expect("spawn static uart ticker")
+    };
     #[cfg(not(feature = "p4-static-ticker"))]
-    {
-        let handle = spawn_uart_task(
-            "uart-ticker",
-            UART_TICKER_STACK_SIZE,
-            TICKER_PRIORITY,
-            ticker,
-        );
-        core::mem::forget(handle);
-    }
+    let handle = spawn_uart_task(
+        "uart-ticker",
+        UART_TICKER_STACK_SIZE,
+        TICKER_PRIORITY,
+        ticker,
+    );
+    #[cfg(all(
+        target_arch = "riscv32",
+        feature = "smp",
+        feature = "p4-demo-console",
+        not(feature = "p4-uart-bench")
+    ))]
+    experiment::register_observer(handle);
+    #[cfg(not(all(
+        target_arch = "riscv32",
+        feature = "smp",
+        feature = "p4-demo-console",
+        not(feature = "p4-uart-bench")
+    )))]
+    core::mem::forget(handle);
 }
 
 pub(super) fn serve() -> ! {
@@ -177,6 +211,18 @@ pub(super) fn serve() -> ! {
         priority: UART_PRIORITY,
     })
     .expect("set UART FIFO policy");
+    #[cfg(all(
+        target_arch = "riscv32",
+        feature = "smp",
+        feature = "p4-demo-console",
+        not(feature = "p4-uart-bench")
+    ))]
+    let route = experiment::route().expect("select UART IRQ CPU");
+    #[cfg(all(target_arch = "riscv32", not(feature = "smp")))]
+    assert!(
+        matches!(option_env!("P4_UART_GROUP"), None | Some("A")),
+        "single core requires A"
+    );
     // Taking the unique input capability replaces the polling FIFO reader with
     // the UART0 IRQ -> bounded queue -> task path. The ISR is the only reader.
     #[cfg(all(feature = "p4-uart-bench-poll", target_arch = "riscv32"))]
@@ -192,7 +238,11 @@ pub(super) fn serve() -> ! {
     #[cfg(not(all(feature = "p4-uart-bench-poll", target_arch = "riscv32")))]
     let input = match ax_runtime::console::take_input() {
         Ok(input) => Some(input),
-        Err(_) => {
+        Err(error) => {
+            assert!(
+                option_env!("P4_UART_GROUP").is_none(),
+                "IRQ input required for P4_UART_GROUP: {error}"
+            );
             println!("P4_UART_FALLBACK mode=polling");
             // The IRQ path drains stale boot bytes during init; polling owns
             // the FIFO directly and must do the same before READY.
@@ -203,12 +253,6 @@ pub(super) fn serve() -> ! {
     };
     let mut line = Line::new();
     let mut rx = [RxItem::default(); 128];
-    #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
-    {
-        let at_ns = axplat_esp32p4::boot_probe::boot_elapsed_ns();
-        CONSOLE_READY_NS.store(at_ns, Ordering::Release);
-        println!("P4_BOOT_PHASE phase=console_ready at_ns={at_ns}");
-    }
     let transport = if cfg!(feature = "p4-uart-bench-poll") {
         "uart0-poll"
     } else if input.is_some() {
@@ -216,6 +260,28 @@ pub(super) fn serve() -> ! {
     } else {
         "polling-fallback"
     };
+    #[cfg(all(
+        target_arch = "riscv32",
+        feature = "smp",
+        feature = "p4-demo-console",
+        not(feature = "p4-uart-bench")
+    ))]
+    let mut experiment = experiment::Console::new(
+        route,
+        transport,
+        input.as_ref().map(|input| input.event_waker()),
+    );
+    // Publish readiness only after the observer has been registered. The
+    // benchmark owns the static slot and initializes its own sampler below.
+    if !cfg!(feature = "p4-uart-bench") {
+        start_ticker();
+    }
+    #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
+    {
+        let at_ns = axplat_esp32p4::boot_probe::boot_elapsed_ns();
+        CONSOLE_READY_NS.store(at_ns, Ordering::Release);
+        println!("P4_BOOT_PHASE phase=console_ready at_ns={at_ns}");
+    }
     if cfg!(feature = "p4-quiet-demo") {
         println!(
             "Serial console ready ({transport}). Send help for commands. End each command with LF \
@@ -227,11 +293,6 @@ pub(super) fn serve() -> ! {
              or CRLF."
         );
         println!("P4_UART_READY line_limit={LINE_LIMIT} eol=LF_or_CRLF transport={transport}");
-    }
-    // Benchmark mode leaves the two FreeRTOS demo tasks resident; the P4 direct-boot
-    // heap cannot also hold the latency sampler. The default image does start it.
-    if !cfg!(feature = "p4-uart-bench") {
-        start_ticker();
     }
     #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
     {
@@ -262,13 +323,23 @@ pub(super) fn serve() -> ! {
     #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
     let mut live = super::demo::Live::default();
     loop {
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "smp",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        if experiment.poll(input.as_ref()) {
+            line.reset();
+            discarding = false;
+        }
         let now = ax_monotonic_time();
         let n = match input.as_ref() {
             Some(input) => input.try_read(&mut rx),
             None => {
                 #[cfg(all(feature = "p4-uart-bench-poll", target_arch = "riscv32"))]
                 if axplat_esp32p4::poll_rx_overflow() {
-                    note_overflow(&mut line, &mut discarding);
+                    note_overflow(&mut line, &mut discarding, false);
                 }
                 let mut byte = [0u8; 1];
                 let n = console::read_bytes(&mut byte);
@@ -290,10 +361,26 @@ pub(super) fn serve() -> ! {
                     RxItem::Byte { byte, .. } => {
                         #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
                         super::bench::count_rx_byte();
+                        #[cfg(all(
+                            target_arch = "riscv32",
+                            feature = "smp",
+                            feature = "p4-demo-console",
+                            not(feature = "p4-uart-bench")
+                        ))]
+                        experiment.byte(discarding);
                         if resync_after_overflow(byte, &mut discarding) {
                             continue;
                         }
                         if let Some(command) = line.push(byte) {
+                            #[cfg(all(
+                                target_arch = "riscv32",
+                                feature = "smp",
+                                feature = "p4-demo-console",
+                                not(feature = "p4-uart-bench")
+                            ))]
+                            if experiment.handle(&command, live.active()) {
+                                continue;
+                            }
                             #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
                             match command {
                                 Command::Watch(n) => {
@@ -315,9 +402,40 @@ pub(super) fn serve() -> ! {
                             IN_ECHO.store(false, Ordering::Relaxed);
                         }
                     }
-                    RxItem::Overrun => note_overflow(&mut line, &mut discarding),
+                    RxItem::Overrun => {
+                        #[cfg(all(
+                            target_arch = "riscv32",
+                            feature = "smp",
+                            feature = "p4-demo-console",
+                            not(feature = "p4-uart-bench")
+                        ))]
+                        if experiment.active() {
+                            experiment.overflow();
+                            note_overflow(&mut line, &mut discarding, true);
+                            continue;
+                        }
+                        note_overflow(&mut line, &mut discarding, false);
+                    }
                 }
             }
+        }
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "smp",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        if experiment.active() {
+            // Drain queued batches and rearm RX before registering another wait.
+            if n != 0 {
+                continue;
+            }
+            input
+                .as_ref()
+                .expect("IRQ experiment")
+                .wait_event_until(None, || experiment.finished())
+                .expect("wait for experiment input");
+            continue;
         }
         if !cfg!(feature = "p4-quiet-demo") {
             IDLE.report_when_complete("idle", &mut idle_reported);
@@ -343,13 +461,13 @@ pub(super) fn serve() -> ! {
 
 /// Drop the partial line; the device FIFO tail was already reset by the
 /// platform IRQ handler (or polling overflow probe).
-fn note_overflow(line: &mut Line, discarding: &mut bool) {
+fn note_overflow(line: &mut Line, discarding: &mut bool, silent: bool) {
     let first = !*discarding;
     line.reset();
     *discarding = true;
     #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
     super::bench::count_overflow();
-    if first {
+    if first && !silent {
         println!("P4_UART_RX_OVERFLOW discarded_partial_line");
     }
 }
@@ -396,6 +514,16 @@ fn reply(command: Command<'_>, received: Duration) {
                     println!("Info: status | freertos | timer | timing | wake | echo <text>");
                 }
             }
+            #[cfg(all(
+                target_arch = "riscv32",
+                feature = "smp",
+                feature = "p4-demo-console",
+                not(feature = "p4-uart-bench")
+            ))]
+            println!(
+                "Experiment: devices | tasks | exp start idle|burst | exp status | stop | exp \
+                 export"
+            );
             #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
             if let Some(at_ns) = first_help_ns {
                 let ready_ns = CONSOLE_READY_NS.load(Ordering::Acquire);
@@ -415,6 +543,12 @@ fn reply(command: Command<'_>, received: Duration) {
         Command::Watch(_) | Command::Alarm(_) => {
             respond("ERR ", format_args!("P4_REQUIRED"), received)
         }
+        #[cfg(all(
+            feature = "smp",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        Command::Experiment(_) => respond("ERR ", format_args!("P4_REQUIRED"), received),
         #[cfg(all(feature = "p4-uart-bench", target_arch = "riscv32"))]
         Command::Bench(arg) => super::bench::handle(arg, received),
         #[cfg(all(feature = "p4-uart-bench", not(target_arch = "riscv32")))]

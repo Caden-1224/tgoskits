@@ -28,6 +28,13 @@ mod bench;
 mod deadline;
 #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
 mod demo;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "smp",
+    feature = "p4-demo-console",
+    not(feature = "p4-uart-bench")
+))]
+mod experiment;
 #[cfg(feature = "esp32p4")]
 mod line;
 #[cfg(all(

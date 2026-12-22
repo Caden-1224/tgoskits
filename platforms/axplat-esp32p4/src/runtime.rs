@@ -50,7 +50,7 @@ struct InitIfImpl;
 impl InitIf for InitIfImpl {
     fn init_early(cpu_id: usize, _arg: usize) {
         clic::setup_timer_route();
-        crate::console_irq::route();
+        crate::console_irq::disable();
         #[cfg(feature = "smp")]
         smp::init_local_msip();
         init_scheduler_clock(cpu_id);
@@ -190,10 +190,7 @@ impl ConsoleIf for ConsoleIfImpl {
     }
 
     fn irq_num() -> Option<IrqId> {
-        Some(IrqId::new(
-            CPU_LOCAL_IRQ_DOMAIN,
-            HwIrq(crate::console_irq::UART_IRQ as u32),
-        ))
+        Some(crate::peripheral_irq::UART0_IRQ)
     }
 
     fn set_input_irq_enabled(enabled: bool) {
@@ -333,8 +330,11 @@ impl IrqIf for IrqIfImpl {
             clic::set_local_line(TIMER_IRQ, enabled);
             return Ok(());
         }
-        if irq == ConsoleIfImpl::irq_num().expect("console IRQ is declared") {
-            clic::set_local_line(crate::console_irq::UART_IRQ, enabled);
+        if irq == crate::peripheral_irq::UART0_IRQ {
+            crate::peripheral_irq::check_uart_target(ax_plat::percpu::this_cpu_id())?;
+            clic::set_local_line(crate::peripheral_irq::UART0_LINE, enabled);
+            // The requester may enable the UART source from another hart next.
+            unsafe { asm!("fence iorw, iorw", options(nostack)) };
             return Ok(());
         }
         Err(IrqError::Unsupported)
@@ -345,14 +345,10 @@ impl IrqIf for IrqIfImpl {
     }
 
     fn set_affinity(irq: IrqId, affinity: IrqAffinity) -> Result<(), IrqError> {
-        // UART0 is routed to CPU0's local CLIC line. A fixed CPU0 affinity
-        // request is already satisfied by that route; other CPUs would require
-        // reprogramming the Interrupt Matrix and are not supported.
-        if irq == ConsoleIfImpl::irq_num().expect("console IRQ is declared")
-            && affinity == IrqAffinity::Fixed(ax_plat::irq::CpuId(0))
-            && ax_plat::percpu::this_cpu_id() == 0
+        if irq == crate::peripheral_irq::UART0_IRQ
+            && let IrqAffinity::Fixed(cpu) = affinity
         {
-            return Ok(());
+            return crate::peripheral_irq::check_uart_target(cpu.0);
         }
         Err(IrqError::Unsupported)
     }
@@ -370,8 +366,8 @@ impl IrqIf for IrqIfImpl {
             ax_plat::irq::dispatch_irq_on(irq, cpu, origin);
             return Some(irq);
         }
-        if vector.0 == crate::console_irq::UART_IRQ {
-            let irq = ConsoleIfImpl::irq_num().expect("console IRQ is declared");
+        if vector.0 == crate::peripheral_irq::UART0_LINE {
+            let irq = crate::peripheral_irq::UART0_IRQ;
             ax_plat::irq::dispatch_irq_on(irq, cpu, origin);
             return Some(irq);
         }
@@ -489,7 +485,7 @@ pub(super) unsafe fn init_trap() {
 
 extern "C" fn trap_handler(frame: &TrapFrame) {
     let irq = frame.mcause & 0x3f;
-    let known = irq == TIMER_IRQ || irq == crate::console_irq::UART_IRQ;
+    let known = irq == TIMER_IRQ || irq == crate::peripheral_irq::UART0_LINE;
     #[cfg(feature = "smp")]
     let known = known || irq == smp::MSIP_IRQ;
     if frame.mcause >> 31 != 0 && known {

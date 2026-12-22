@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>P4 · ArceOS 串口实验</title>
+<style>
+*{box-sizing:border-box}body{max-width:1240px;margin:auto;padding:18px;background:#101923;color:#e4edf4;font:14px/1.5 system-ui,sans-serif}header,nav,section{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px}h1{font-size:21px;margin:0 auto 0 0}b,small{color:#acc2d1}strong{background:#144d4d;color:#99ffdf;padding:6px 14px;border-radius:5px}strong[data-phase=replay]{background:#3b326a;color:#e1daff}strong[data-phase=busy]{background:#5b3b13;color:#ffdc9d}article{background:#182736;border:1px solid #2c4356;padding:12px;margin:10px 0;border-radius:8px}button,select,input::file-selector-button{background:#253e54;border:1px solid #426079;color:inherit;font:inherit;border-radius:5px;padding:5px 10px;cursor:pointer}button:hover:enabled,button:focus-visible{border-color:#63e0c5}button:disabled{opacity:.43;cursor:default}#connect{background:#146958}#alert{color:#ffbd83;white-space:pre-wrap}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}td,th{padding:6px;border-bottom:1px solid #304355}th{color:#97b2c7}td:first-child,th:first-child{text-align:left}tr.selected{background:#224c55}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:210px;overflow:auto;font:13px/1.5 monospace;margin:5px 0}canvas{display:block;width:100%;height:168px}#board,#detail{overflow-wrap:anywhere}#detail{color:#81e2cf}summary{cursor:pointer}p{margin:5px 0}input{max-width:100%}
+</style>
+<header><h1>P4 / ArceOS 串口实验</h1><strong id="phase" role="status">未连接</strong></header>
+<nav><button id="connect">选择 USB 串口</button><button id="disconnect" disabled>断开</button><small>115200 · 8N1</small><label>离线回放 <input type="file" id="file" accept=".log,.txt,.json"></label></nav>
+<article>
+<section><b>控制台</b><button data-cmd="help">help</button><button data-cmd="devices">探测 devices</button><button data-cmd="tasks">tasks</button><button data-cmd="status">status</button><button data-cmd="echo P4">echo P4</button><button data-cmd="preview">预览 ×10</button><button data-cmd="watch 2">watch 2</button><button data-cmd="timer 3">timer 3</button><button data-cmd="stop">停止观察 / 计时</button></section>
+<section><b>实验 v1</b><button data-cmd="exp start idle">空闲</button><button data-cmd="exp start burst">突发 ×400 + 计算</button><button data-cmd="exp stop">中止实验</button><button data-cmd="exp status">查询</button><button data-cmd="exp export">读取已有轮次</button><small>10 ms × 1000 · 自动导出 · 核配置由固件决定</small></section>
+<section id="legacy" hidden><b>#51</b><button data-cmd="idle">idle</button><button data-cmd="steady">steady ×450</button><button data-cmd="burst">burst ×400 + 恢复</button><small>固件不支持中止</small></section>
+<div id="board"></div><div id="alert" role="alert"></div></article>
+<article>
+<section><b>板端迟到 · µs</b><select id="run" aria-label="查看轮次"></select><button id="json">保存会话 JSON</button><button id="raw">原始 RX</button><button id="csv">结果 CSV</button><button id="samples">样本 CSV</button></section>
+<div style="overflow:auto"><table><thead><tr><th>轮次 / 配置</th><th>状态</th><th>实到</th><th>跳过</th><th>p50</th><th>p99</th><th>最大</th><th>收包 B</th><th>有效</th><th>溢出</th><th>有效 / s</th><th>PC 发</th><th>缺失</th><th>工作批</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p id="detail"></p><canvas width="1100" height="168" id="plot" aria-label="按板端样本序号绘制的迟到曲线"></canvas>
+<small id="caption"></small></article>
+<details><summary>设备、任务与选中轮次</summary><pre id="info"></pre></details>
+<details open><summary id="source">串口记录 · 最近 100 行</summary><pre id="log"></pre></details>
+<script src="monitor.js"></script><script src="serial.js"></script><script src="panel.js"></script>
+</html>

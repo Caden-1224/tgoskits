@@ -37,7 +37,7 @@ static RAW_INPUT: OnceLock<RuntimeResult<Arc<RawInputRuntime>>> = OnceLock::new(
 struct RawInputRuntime {
     available: RawSpinLock<Option<SpscConsumer<RxItem>>>,
     overflow: AtomicBool,
-    throttled: AtomicBool,
+    throttled: RawSpinLock<bool>,
     progress: WaitQueue,
     poll_source: Arc<PollSet>,
     worker_signal: FixedIrqWorkerSignal,
@@ -87,6 +87,10 @@ fn get_or_initialize_result<T, E: Clone>(
 
 fn init_raw_input() -> RuntimeResult<Arc<RawInputRuntime>> {
     let irq = ax_hal::console::irq_num().ok_or(RuntimeError::OperationNotSupported)?;
+    ax_hal::console::set_input_irq_enabled(false);
+    #[cfg(all(feature = "esp32p4", target_arch = "riscv32"))]
+    let owner_cpu = ax_hal::platform::claim_uart_irq()?;
+    #[cfg(not(all(feature = "esp32p4", target_arch = "riscv32")))]
     let owner_cpu = ax_hal::percpu::this_cpu_id();
     let task_cpu =
         u32::try_from(owner_cpu).map_err(|_| RuntimeError::InvalidCpu { cpu: owner_cpu })?;
@@ -94,7 +98,6 @@ fn init_raw_input() -> RuntimeResult<Arc<RawInputRuntime>> {
     if !affinity.insert(CpuId::new(task_cpu)) {
         return Err(RuntimeError::InvalidCpu { cpu: owner_cpu });
     }
-    ax_hal::console::set_input_irq_enabled(false);
     // The early console may have left bytes (including a reset break) in the
     // device FIFO. Drop them before the IRQ becomes the sole reader.
     let mut stale = [0u8; 64];
@@ -107,7 +110,7 @@ fn init_raw_input() -> RuntimeResult<Arc<RawInputRuntime>> {
     let runtime = Arc::new(RawInputRuntime {
         available: RawSpinLock::new(Some(consumer)),
         overflow: AtomicBool::new(false),
-        throttled: AtomicBool::new(false),
+        throttled: RawSpinLock::new(false),
         progress: WaitQueue::new(),
         poll_source: Arc::new(PollSet::new()),
         worker_signal: FixedIrqWorkerSignal::new(),
@@ -122,6 +125,10 @@ fn init_raw_input() -> RuntimeResult<Arc<RawInputRuntime>> {
                 owner_cpu,
             )))
             .auto_enable(ax_hal::irq::AutoEnable::No);
+    #[cfg(all(feature = "esp32p4", target_arch = "riscv32"))]
+    let request = request.scope(ax_hal::irq::IrqScope::PerCpu {
+        cpus: ax_hal::irq::CpuMask::from_cpu(ax_hal::irq::CpuId(owner_cpu)),
+    });
     let handle = match ax_hal::irq::request_irq(irq, request) {
         Ok(handle) => handle,
         Err(error) => {
@@ -132,7 +139,6 @@ fn init_raw_input() -> RuntimeResult<Arc<RawInputRuntime>> {
             return Err(error.into());
         }
     };
-    ax_hal::console::set_input_irq_enabled(true);
     if let Err(error) = ax_hal::irq::enable_irq(handle) {
         ax_hal::console::set_input_irq_enabled(false);
         if let Err(free_error) = ax_hal::irq::free_irq(handle) {
@@ -141,7 +147,12 @@ fn init_raw_input() -> RuntimeResult<Arc<RawInputRuntime>> {
         return Err(error.into());
     }
     let worker_runtime = runtime.clone();
-    if let Err(error) = crate::thread::builder(alloc::format!("raw-console-{owner_cpu}-rx"))
+    let builder = crate::thread::builder(alloc::format!("raw-console-{owner_cpu}-rx"));
+    #[cfg(all(feature = "esp32p4", target_arch = "riscv32"))]
+    let builder = builder.policy(ax_task::sched::SchedulePolicy::fifo(
+        ax_task::sched::RtPriority::new(2).expect("RX worker priority"),
+    ));
+    if let Err(error) = builder
         .stack_size(RAW_CONSOLE_WORKER_STACK)
         .affinity(affinity)
         .spawn(move || run_raw_input_worker(worker_runtime))
@@ -158,16 +169,26 @@ fn init_raw_input() -> RuntimeResult<Arc<RawInputRuntime>> {
         return Err(error.into());
     }
     runtime.irq_handle.call_once(|| handle);
+    ax_hal::console::set_input_irq_enabled(true);
     Ok(runtime)
 }
 
 fn run_raw_input_worker(runtime: Arc<RawInputRuntime>) -> ! {
+    #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32"))]
+    ax_task::diagnostics::rx_wake::worker(
+        ax_task::thread::current::current_thread_id().expect("worker ID"),
+        &runtime.progress,
+    );
     loop {
         runtime
             .worker_signal
             .wait()
             .unwrap_or_else(|error| panic!("raw console IRQ waiter could not quiesce: {error}"));
+        #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32"))]
+        ax_task::diagnostics::rx_wake::fanout();
         runtime.progress.notify_all();
+        #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32"))]
+        ax_task::diagnostics::rx_wake::finish_fanout();
         // SAFETY: the IRQ endpoint publishes queue and overflow state before
         // ringing the fixed worker. Readiness fanout runs here in task context
         // without holding a lock that a registered waker can re-enter.
@@ -197,6 +218,14 @@ fn handle_raw_input_irq(
     }
 
     if published || runtime.overflow.load(Ordering::Acquire) {
+        #[cfg(all(feature = "rx-wake-trace", target_arch = "riscv32"))]
+        if published && !events.contains(ax_hal::console::ConsoleIrqEvent::OVERRUN) {
+            ax_task::diagnostics::rx_wake::published();
+            runtime.worker_signal.notify_rx();
+        } else {
+            runtime.worker_signal.notify();
+        }
+        #[cfg(not(all(feature = "rx-wake-trace", target_arch = "riscv32")))]
         runtime.worker_signal.notify();
     }
     ax_hal::irq::IrqReturn::Handled
@@ -211,13 +240,16 @@ fn drain_raw_input(
     let mut bytes = [0u8; 64];
     let mut budget = RAW_RX_CAPACITY;
     while budget != 0 {
-        let room = producer.write_room();
+        let mut room = producer.write_room();
         if room < RAW_RX_HEADROOM {
-            // Keep the unread bytes in the device FIFO instead of dropping
-            // them. The consumer re-enables the source after making room.
-            runtime.throttled.store(true, Ordering::Release);
-            ax_hal::console::set_input_irq_enabled(false);
-            break;
+            let mut throttled = runtime.throttled.lock_irqsave();
+            // The remote reader may already have freed space before rearming.
+            room = producer.write_room();
+            if room < RAW_RX_HEADROOM {
+                ax_hal::console::set_input_irq_enabled(false);
+                *throttled = true;
+                break;
+            }
         }
         let limit = bytes.len().min(budget).min(room);
         let count = read(&mut bytes[..limit]).min(limit);
@@ -285,9 +317,7 @@ impl RawConsoleInput {
         if let Some(consumer) = self.consumer.lock_irqsave().as_mut() {
             written += consumer.drain(&mut out[written..]);
         }
-        if self.runtime.throttled.swap(false, Ordering::AcqRel) {
-            ax_hal::console::set_input_irq_enabled(true);
-        }
+        self.rearm();
         written
     }
 
@@ -300,8 +330,14 @@ impl RawConsoleInput {
         if let Some(consumer) = self.consumer.lock_irqsave().as_mut() {
             consumer.clear();
         }
-        if self.runtime.throttled.swap(false, Ordering::AcqRel) {
+        self.rearm();
+    }
+
+    fn rearm(&self) {
+        let mut throttled = self.runtime.throttled.lock_irqsave();
+        if *throttled {
             ax_hal::console::set_input_irq_enabled(true);
+            *throttled = false;
         }
     }
 
@@ -363,7 +399,7 @@ mod tests {
         let runtime = Arc::new(RawInputRuntime {
             available: RawSpinLock::new(None),
             overflow: AtomicBool::new(false),
-            throttled: AtomicBool::new(false),
+            throttled: RawSpinLock::new(false),
             progress: WaitQueue::new(),
             poll_source: Arc::new(PollSet::new()),
             worker_signal: FixedIrqWorkerSignal::new(),
@@ -398,7 +434,7 @@ mod tests {
         let runtime = RawInputRuntime {
             available: RawSpinLock::new(None),
             overflow: AtomicBool::new(false),
-            throttled: AtomicBool::new(false),
+            throttled: RawSpinLock::new(false),
             progress: WaitQueue::new(),
             poll_source: Arc::new(PollSet::new()),
             worker_signal: FixedIrqWorkerSignal::new(),
@@ -427,7 +463,7 @@ mod tests {
         let runtime = Arc::new(RawInputRuntime {
             available: RawSpinLock::new(None),
             overflow: AtomicBool::new(false),
-            throttled: AtomicBool::new(false),
+            throttled: RawSpinLock::new(false),
             progress: WaitQueue::new(),
             poll_source: Arc::new(PollSet::new()),
             worker_signal: FixedIrqWorkerSignal::new(),

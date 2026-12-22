@@ -11,6 +11,7 @@ description = "OS-independent IRQ-safe SMP task scheduling core"
 default = []
 qperf-metrics = []
 wake-latency-probe = []
+rx-wake-trace = []
 fault-injection = []
 current-thread-exit-hook = []
 host-test = ["smp"]

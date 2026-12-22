@@ -5,6 +5,8 @@
 mod clic;
 #[cfg(feature = "arceos")]
 mod console_irq;
+#[cfg(feature = "arceos")]
+mod peripheral_irq;
 
 use core::{hint::spin_loop, ptr::without_provenance_mut};
 
@@ -59,6 +61,8 @@ fn write_reg(addr: usize, value: u32) {
     unsafe { without_provenance_mut::<u32>(addr).write_volatile(value) }
 }
 
+#[cfg(feature = "arceos")]
+pub use peripheral_irq::{claim_uart_irq, set_peripheral_irq_target, set_uart_irq_target};
 #[cfg(all(target_arch = "riscv32", feature = "smp"))]
 pub use smp::msip_ack_count;
 

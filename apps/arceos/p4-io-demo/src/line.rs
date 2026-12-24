@@ -46,7 +46,11 @@ pub(crate) enum IoMode {
     Gdma,
 }
 
-#[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+#[cfg(all(
+    any(target_arch = "riscv32", test),
+    feature = "p4-demo-console",
+    not(feature = "p4-uart-bench")
+))]
 impl IoMode {
     pub(crate) const fn label(self) -> &'static str {
         match self {

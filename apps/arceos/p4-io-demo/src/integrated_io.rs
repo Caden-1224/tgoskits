@@ -83,6 +83,7 @@ struct Run {
     timeout_probe: bool,
     reader_cpu: usize,
     events: EventGroup,
+    checker: RawSpinLock<Option<ThreadHandle>>,
     free: Queue<usize, DEPTH>,
     ready: Queue<Work, DEPTH>,
     progress: RawSpinLock<Progress>,
@@ -215,6 +216,7 @@ pub(super) fn start(mode: IoMode, timeout_probe: bool) -> Result<(), &'static st
         timeout_probe,
         reader_cpu,
         events: EventGroup::new(0),
+        checker: RawSpinLock::new(None),
         free: Queue::new(),
         ready: Queue::new(),
         progress: RawSpinLock::new(Progress::default()),
@@ -243,17 +245,18 @@ pub(super) fn start(mode: IoMode, timeout_probe: bool) -> Result<(), &'static st
     let check_run = Arc::clone(&run);
     // Drain short verification jobs ahead of the background/demo tasks,
     // while always letting the FIFO 10 ticker preempt them.
-    match spawn("io-check", 0, 6 * 1024, 8, move || {
+    let checker = match spawn("io-check", 0, 6 * 1024, 8, move || {
         check(&check_run, &check_reader)
     }) {
-        Ok(checker) => checker.detach(),
+        Ok(checker) => checker,
         Err(_) => {
             run.events.set(ABORT_START);
             let reader = reader.lock_irqsave().take().expect("unclaimed reader");
             let _ = reader.join();
             return Err("checker_spawn");
         }
-    }
+    };
+    *run.checker.lock_irqsave() = Some(checker);
     let id = run.id;
     println!(
         "P4_IO_START run={id} mode={} planned={POINTS} period_ms=10 lba={LBA} blocks={BLOCKS} \
@@ -508,7 +511,7 @@ fn check(run: &Run, reader: &RawSpinLock<Option<ThreadHandle>>) {
         }
     };
     let reader = reader.lock_irqsave().take().expect("reader handle");
-    if reader.join().is_err() || run.free.len() != DEPTH || run.ready.len() != 0 {
+    if reader.join().is_err() || run.free.len() != DEPTH || !run.ready.is_empty() {
         run.error("drain");
     }
     if run
@@ -586,6 +589,14 @@ pub(super) fn poll() {
     let mode = run.mode.label();
     let queue_high = run.queue_high.load(Relaxed);
     if let Some(result) = result {
+        // Reclaim the checker before acknowledging completion. On a single
+        // hart the UART can accept the next run before the reaper gets CPU time.
+        let checker = run.checker.lock_irqsave().take().expect("checker handle");
+        let (result, error) = if checker.join().is_ok() {
+            (result, error)
+        } else {
+            ("error", error.or(Some("checker_join")))
+        };
         if let Some(t) = first {
             let gdma = t
                 .gdma_irq_hart

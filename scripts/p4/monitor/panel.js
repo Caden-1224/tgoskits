@@ -2,7 +2,7 @@
 
 const el = id => document.getElementById(id);
 const buttons = document.querySelectorAll("[data-cmd]");
-let session, link, offline = false, opening = false, note = "";
+let session, link, offline = false, opening = false, note = "", ioNote = "", ioSelection;
 const show = x => x == null || x === "na" ? "—" : x;
 
 function plot(run) {
@@ -77,9 +77,11 @@ for (const [mode, name, color] of ioModes) {
         return value;
     });
     const detail = element("p");
-    card.append(header, canvas, metrics, detail);
+    const inspect = element("button", "查看本轮");
+    inspect.setAttribute("aria-label", `查看${name}轮次`);
+    card.append(header, canvas, metrics, detail, inspect);
     el("io-grid").append(card);
-    ioCards.set(mode, { card, state, canvas, color, values, detail });
+    ioCards.set(mode, { card, state, canvas, color, values, detail, inspect });
 }
 
 function ioPlot(canvas, run, scale, color) {
@@ -138,10 +140,16 @@ function renderIO(s) {
     const modeName = mode => ioModes.find(([key]) => key === mode)?.[1] ?? "";
     const report = last?.report;
     el("io-source").textContent = offline ? "离线回放" : link ? "实时串口 · USB / 115200" : s ? "串口已断开" : "ESP32-P4 / ArceOS";
+    const draining = current && (current.stopRequested || boardStatus?.run === current.config.run && boardStatus.state === "draining");
     el("io-state").textContent = current ? `${modeName(current.config.mode)} · ${current.awaitingAck ? "等待板端" :
+        current.samples.length ? `正在导出 ${current.samples.length} 个周期点` : draining ? "停止已发送，等待回收" :
         `${progress}/${current.config.planned} 采样 · ${mib(live?.verified_bytes ?? 0)} KiB 已校验`}` : report ?
         `轮次 ${report.run} · ${modeName(report.mode)} · ${ioOutcomes[report.result]}${report.result === "error" ? ` (${report.error})` : ""}` :
         last?.reason ?? (s?.board.io ? "固件已就绪，选择一种模式运行。" : "连接串口后探测固件，或载入实测日志。");
+    const card = s?.board?.card;
+    el("io-card-state").textContent = card?.absent ? "板端未收到 TF 卡响应" : card?.error ? `卡探测失败：${card.error}` : card ?
+        `已识别 ${card.blocks.toLocaleString("zh-CN")} 个 ${card.blockBytes} B 逻辑块（只读）` : "TF 卡未探测";
+    el("io-alert").textContent = ioNote;
     const bar = el("io-progress");
     bar.max = current?.config.planned ?? last?.config.planned ?? 300;
     bar.value = current ? progress : report ? report.samples + report.skips : 0;
@@ -151,6 +159,8 @@ function renderIO(s) {
         const f = row?.report;
         entry.card.dataset.selected = String(mode === current?.config.mode);
         entry.state.textContent = f ? `轮次 ${f.run}` : "待测";
+        entry.inspect.disabled = !f;
+        entry.inspect.onclick = () => { ioSelection = row; render(); };
         const metrics = f ? [mib(f.verified_bytes * 1e6 / f.duration_us), f.p99_us, f.max_us] : ["—", "—", "—"];
         metrics.forEach((value, index) => { entry.values[index].textContent = value; });
         entry.detail.textContent = f ? `${f.samples} 实到 · ${f.skips} 跳点 · 背景 ${f.background} 次 · 尾部 ${mib(f.tail_bytes)} KiB` : "等待完整数据";
@@ -159,14 +169,28 @@ function renderIO(s) {
     const c = reference?.config;
     el("io-meta").textContent = (c ? `${c.period_ms} ms × ${c.planned} · LBA ${c.lba} 起读 ${c.blocks} 块 · 队列深度 ${c.queue_depth}。` : "") +
         "曲线共用纵轴，橙色为跳点。吞吐仅计窗口内通过 CRC32 的字节。";
-    const traced = [...trials].reverse().find(r => sameBoardRun(r) && r.transaction && r.report);
+    const history = el("io-run");
+    const finished = trials.filter(r => r.report);
+    if (history.options.length !== finished.length + 1) {
+        history.replaceChildren(new Option("跟随最新轮次", ""), ...finished.map((r, i) =>
+            new Option(`轮次 ${r.report.run} · ${modeName(r.config.mode)} · ${ioOutcomes[r.report.result]}`, i)));
+    }
+    const choice = finished.indexOf(ioSelection);
+    history.value = choice < 0 ? "" : String(choice);
+    history.disabled = !finished.length;
+    const traced = finished[choice] ?? finished.at(-1);
+    const result = traced?.report;
+    el("io-history-note").textContent = result ?
+        `归还 ${result.queue_free}/${traced.config.queue_depth} 槽 · 窗内 ${mib(result.verified_bytes)} KiB · ${result.errors} 个错误${result.errors ? `（${result.error}）` : ""}` : "";
     const t = traced?.transaction;
-    el("io-read").textContent = c ? `SDMMC IDMAC · CPU${c.read_hart} 读任务` : "SDMMC IDMAC 读块";
+    const topology = traced?.config ?? c;
+    el("io-read").textContent = topology ? `SDMMC IDMAC · CPU${topology.read_hart} 读任务` : "SDMMC IDMAC 读块";
     el("io-copy").textContent = t ? `${modeName(traced.config.mode)} · CPU${t.copy_hart}` : "CPU memcpy / GDMA";
     el("io-check").textContent = "CPU0 · 有界队列";
     const container = el("io-trace");
     if (!t) {
-        container.replaceChildren(element("p", "通过一次读卡校验后显示跨任务时间线。", "io-empty"));
+        container.replaceChildren(element("p", traced ? "本轮没有完成并校验的读卡事务。可切换到 CPU 或 GDMA 通过轮次查看时间线。" :
+            "通过一次读卡校验后显示跨任务时间线。", "io-empty"));
         return;
     }
     const timeline = element("ol", null, "io-txn");
@@ -178,7 +202,7 @@ function renderIO(s) {
     }
     const irq = `SDMMC IRQ CPU${t.sd_irq_hart}` + (t.gdma_irq_hart === "-" ? "" : ` · GDMA IRQ CPU${t.gdma_irq_hart} / 代次 ${t.gdma_gen}`);
     container.replaceChildren(element("b", `轮次 ${traced.config.run} · 事务 ${t.seq} · SDMMC 代次 ${t.sd_gen}`), timeline,
-        element("small", `${irq} · CPU${t.read_hart} → CPU${t.check_hart} · 队列观测峰值 ${traced.report.queue_high}/${c.queue_depth} · 打点 ${t.trace_clock_us} µs`));
+        element("small", `${irq} · CPU${t.read_hart} → CPU${t.check_hart} · 队列观测峰值 ${traced.report.queue_high}/${traced.config.queue_depth} · 打点 ${t.trace_clock_us} µs`));
 }
 
 function render() {
@@ -191,6 +215,8 @@ function render() {
     el("connect").disabled = !!link || opening || !navigator.serial;
     el("disconnect").disabled = !link;
     el("file").disabled = !!link || opening;
+    el("io-example").disabled = !!link || opening;
+    el("io-compare").disabled = !link?.allowed("io run idle");
     for (const button of buttons) button.disabled = !link?.allowed(button.dataset.cmd);
     el("legacy").style.display = b.bench ? "flex" : "none";
     for (const id of ["raw", "json", "csv", "samples"]) {
@@ -252,12 +278,47 @@ el("connect").onclick = handle(async () => {
         try { link = new Link(s, port); } catch (e) { await port.close(); throw e; }
         session = s;
         offline = false;
+        ioNote = "";
+        ioSelection = undefined;
+        el("io-run").replaceChildren();
         el("run").replaceChildren();
         link.done.catch(e => { note = e.message; }).finally(() => { link = null; render(); });
     } finally { opening = false; }
 });
 el("disconnect").onclick = handle(() => link.disconnect());
-for (const button of buttons) button.onclick = handle(() => link.send(button.dataset.cmd));
+for (const button of buttons) button.onclick = handle(async () => {
+    const command = button.dataset.cmd;
+    if (command.startsWith("io ")) { ioNote = ""; ioSelection = undefined; }
+    try { await link.send(command); }
+    catch (e) { if (command.startsWith("io ")) ioNote = e.message; throw e; }
+});
+el("io-compare").onclick = handle(async () => {
+    ioSelection = undefined;
+    ioNote = "正在依次运行空载、CPU 和 GDMA；可停止本轮，中止后续对照。";
+    try {
+        const pending = link.compareIO();
+        render();
+        const result = await pending;
+        ioNote = result.result === "pass" ? "三组对照完成。选一轮查看事务。" :
+            `对照在轮次 ${result.run} 中止：${ioOutcomes[result.result]}。`;
+    } catch (e) { ioNote = e.message; throw e; }
+});
+el("io-run").onchange = () => {
+    const value = el("io-run").value;
+    ioSelection = value === "" ? undefined : session.runs.filter(r => r.kind === "io" && r.report)[Number(value)];
+    render();
+};
+function loadReplay(bytes, name) {
+    session = replay(bytes, name);
+    offline = true;
+    ioNote = "";
+    ioSelection = undefined;
+    el("run").replaceChildren();
+    el("io-run").replaceChildren();
+}
+const example = globalThis.p4IoExample;
+el("io-example").hidden = !example;
+el("io-example").onclick = handle(() => loadReplay(new TextEncoder().encode(example.log), example.name));
 el("file").onchange = handle(async () => {
     const file = el("file").files[0];
     if (!file || link) return;
@@ -265,9 +326,7 @@ el("file").onchange = handle(async () => {
     check(file.size <= 32 * 1024 * 1024, "文件过大");
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (link || opening) return;
-    session = replay(bytes, file.name);
-    offline = true;
-    el("run").replaceChildren();
+    loadReplay(bytes, file.name);
 });
 el("run").onchange = render;
 for (const id of ["json", "raw", "csv", "samples"]) {

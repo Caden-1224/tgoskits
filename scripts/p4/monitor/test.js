@@ -270,6 +270,44 @@ test("#57 Web Serial can stop an acknowledged I/O run and replay its drained res
     assert.equal(roundTrip(s).runs[0].report.result, "cancelled");
 });
 
+test("#57 card probe reports board reply without starting a run", async () => {
+    const { s, link, writes } = mock(() => "OK sd=ready blocks=30535680 block_bytes=512 addressing=block clock_hz=400000 width=1 reply_us=71545\n");
+    assert.equal(link.allowed("sd info"), false);
+    s.feed(Buffer.from("I/O: io run idle|cpu|gdma | io test-timeout | status | stop\n"));
+    await link.send("sd info");
+    assert.deepEqual(writes, ["sd info\n"]);
+    assert.deepEqual(s.board.card, { blocks: 30535680, blockBytes: 512 });
+    s.feed(Buffer.from("OK sd=no_response reply_us=50000\n"));
+    assert.deepEqual(s.board.card, { absent: true });
+    assert.equal(s.runs.length, 0);
+    await link.disconnect();
+});
+
+test("#57 runs all three comparisons in order or stops without sending the next run", async () => {
+    for (const cancel of [false, true]) {
+        let stopped = false;
+        const { s, link, writes } = mock(text => {
+            if (text === "io run idle\n") return ioStart(2, "idle") + ioResult(2, { mode: "idle", bytes: 0 });
+            if (text === "io run cpu\n") return ioStart(3, "cpu") + (cancel ? "" :
+                ioTrace.replace("run=1", "run=3").replace("gdma_irq_hart=1", "gdma_irq_hart=-").replace("gdma_gen=1", "gdma_gen=0") + ioResult(3, { mode: "cpu" }));
+            if (text === "stop\n") return ioResult(3, { mode: "cpu", outcome: "cancelled", duration: 26000, bytes: 0 });
+            if (text === "io run gdma\n") return ioStart(4) + ioTrace.replace("run=1", "run=4") + ioResult(4);
+        }, async () => {
+            if (cancel && !stopped && s.active?.config.mode === "cpu" && link.allowed("stop")) {
+                stopped = true;
+                await link.send("stop");
+            }
+        });
+        s.feed(Buffer.from("I/O: io run idle|cpu|gdma | io test-timeout | status | stop\n"));
+        const running = link.compareIO();
+        assert.equal(link.allowed("io run gdma"), false);
+        assert.equal((await running).result, cancel ? "cancelled" : "pass");
+        assert.deepEqual(writes, ["io run idle\n", "io run cpu\n", cancel ? "stop\n" : "io run gdma\n"]);
+        assert.equal(link.allowed("io run gdma"), true);
+        await link.disconnect();
+    }
+});
+
 test("disconnect, reset or missing acknowledgement prevents the queued burst", async () => {
     for (const mode of ["disconnect", "reset", "timeout"]) {
         const { s, link, writes } = mock(() => mode === "timeout" ? null : start, async ms => {

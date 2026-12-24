@@ -34,10 +34,16 @@
 .io-txn li { padding:7px 8px; border-top:2px solid #5fc8bc; background:#1b3347; font-variant-numeric:tabular-nums; }
 .io-txn b { display:block; color:#e7f7ff; }
 .io-empty { color:#abc2d5; }
+.io-guide { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:12px 0; }
+#io-history { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:16px; }
+#io-history-note { color:#b8d8eb; }
+#io-alert { color:#ffbd83; margin:5px 0; }
+.io-card button { margin-top:7px; }
+[hidden] { display:none !important; }
 @media(max-width:680px){.io-grid{grid-template-columns:1fr}.io-card canvas{max-height:110px}.io-txn{grid-template-columns:repeat(3,minmax(0,1fr))}.io-flow li{padding:7px;font-size:12px}.io-progress{grid-template-columns:1fr}.io-control [data-cmd=stop]{margin-left:0}}
 </style>
 <header><h1>P4 / ArceOS 串口实验</h1><strong id="phase" role="status">未连接</strong></header>
-<nav><button id="connect">选择 USB 串口</button><button id="disconnect" disabled>断开</button><small>115200 · 8N1</small><label>离线回放 <input type="file" id="file" accept=".log,.txt,.json"></label></nav>
+<nav><button id="connect">选择 USB 串口</button><button id="disconnect" disabled>断开</button><small>115200 · 8N1</small><button id="io-example" hidden>回放实测样例</button><label>选择日志 <input type="file" id="file" accept=".log,.txt,.json"></label></nav>
 <article class="io" aria-labelledby="io-title">
 <div class="io-header"><div><h2 id="io-title">双核 I/O 对照</h2><p>持续读卡时，CPU 拷贝与 GDMA 如何影响校验吞吐和 10 ms 周期任务？</p></div><small id="io-source">等待数据</small></div>
 <ol class="io-flow" aria-label="读卡数据流">
@@ -46,11 +52,14 @@
 <li>CRC32 校验<small id="io-check">CPU0 · 有界队列</small></li>
 </ol>
 <section class="io-control" aria-label="I/O 对照命令">
-<button data-cmd="help">探测固件</button><button data-cmd="io run idle">空载基线</button><button data-cmd="io run cpu">CPU 复制</button><button data-cmd="io run gdma" data-primary>GDMA 复制</button><button data-cmd="io test-timeout">超时演练</button><button data-cmd="status">查询</button><button data-cmd="stop">停止</button>
+<button data-cmd="help">探测固件</button><button data-cmd="sd info">识别 TF 卡</button><button id="io-compare" data-primary>依次运行三组对照</button><button data-cmd="io run idle">空载基线</button><button data-cmd="io run cpu">CPU 复制</button><button data-cmd="io run gdma">GDMA 复制</button><button data-cmd="io test-timeout">注入超时</button><button data-cmd="status">查询</button><button data-cmd="stop">停止本轮</button>
 </section>
+<div class="io-guide"><small id="io-card-state" aria-live="polite">TF 卡未探测</small><small>现场：先识别卡 → 跑三组 → 观察回收和重跑。</small></div>
+<p id="io-alert" role="alert"></p>
 <div class="io-progress"><span id="io-state" aria-live="polite">连接串口后探测固件，或载入实测日志。</span><progress id="io-progress" max="300" value="0" aria-label="周期采样进度"></progress></div>
 <div class="io-grid" id="io-grid"></div>
 <p class="io-meta" id="io-meta">图中各模式采用相同纵轴，橙色竖线表示跳点。</p>
+<label id="io-history">查看详细轮次 <select id="io-run" aria-label="选择 I/O 历史轮次"></select><span id="io-history-note"></span></label>
 <div id="io-trace"></div>
 </article>
 <article>

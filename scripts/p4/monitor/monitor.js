@@ -285,6 +285,13 @@ class Session {
         if (/^Live: watch .*\| timer .*\| stop$/.test(line)) b.demo = true;
         if (/^Info: status \|/.test(line)) b.status = true;
         if (line === "I/O: io run idle|cpu|gdma | io test-timeout | status | stop") b.io = true;
+        if ((m = /^OK sd=ready blocks=(\d+) block_bytes=(\d+) .*reply_us=\d+$/.exec(line))) {
+            b.card = { blocks: Number(m[1]), blockBytes: Number(m[2]) };
+        } else if (/^OK sd=no_response /.test(line)) {
+            b.card = { absent: true };
+        } else if ((m = /^ERR sd=(\S+) reply_us=\d+$/.exec(line))) {
+            b.card = { error: m[1] };
+        }
         if (line.startsWith("Boot checks: ")) b.checks = line;
         if (line.startsWith("P4_UART_RX_OVERFLOW ")) {
             this.overflows++;

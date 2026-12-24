@@ -2,6 +2,15 @@
 
 const el = id => document.getElementById(id);
 const buttons = document.querySelectorAll("[data-cmd]");
+const viewButtons = document.querySelectorAll("[data-view]");
+function openView(view) {
+    for (const button of viewButtons) {
+        const active = button.dataset.view === view;
+        button.setAttribute("aria-pressed", String(active));
+        el(button.getAttribute("aria-controls")).hidden = !active;
+    }
+}
+for (const button of viewButtons) button.onclick = () => openView(button.dataset.view);
 let session, link, offline = false, opening = false, note = "", ioNote = "", ioSelection;
 const show = x => x == null || x === "na" ? "—" : x;
 
@@ -217,8 +226,9 @@ function render() {
     el("file").disabled = !!link || opening;
     el("io-example").disabled = !!link || opening;
     el("io-compare").disabled = !link?.allowed("io run idle");
+    el("command").disabled = el("send-command").disabled = !link;
     for (const button of buttons) button.disabled = !link?.allowed(button.dataset.cmd);
-    el("legacy").style.display = b.bench ? "flex" : "none";
+    el("legacy").hidden = !b.bench;
     for (const id of ["raw", "json", "csv", "samples"]) {
         el(id).disabled = !s || !!active || (id === "csv" && !s.runs.length) ||
             (id === "samples" && !s.runs.some(r => r.samples.length));
@@ -227,7 +237,7 @@ function render() {
         b.devices ? `组 ${b.devices.group} · 实验 ${b.devices.experiment ? "支持" : "不支持"}` :
             b.bench ? `#51 UART 任务 CPU${b.bench.cpu}` : "等待能力记录 · 就绪后用 help / devices 探测",
         b.checks, s && `溢出通知 ${s.overflows}`].filter(Boolean).join(" · ");
-    el("alert").textContent = [note, s?.errors.at(-1)?.reason, b.blocked && "本轮异常，重新确认板端状态后重连。",
+    el("alert").textContent = [note || ioNote, s?.errors.at(-1)?.reason, b.blocked && "本轮异常，重新确认板端状态后重连。",
         !navigator.serial && !offline && "当前浏览器未提供 Web Serial，可离线回放。"].filter(Boolean).join(" · ");
     renderIO(s);
     if (!s) return;
@@ -261,9 +271,9 @@ function render() {
 }
 
 function handle(action) {
-    return async () => {
+    return async (...args) => {
         note = "";
-        try { await action(); } catch (e) { note = e.message; }
+        try { await action(...args); } catch (e) { note = e.message; }
         finally { render(); }
     };
 }
@@ -286,12 +296,23 @@ el("connect").onclick = handle(async () => {
     } finally { opening = false; }
 });
 el("disconnect").onclick = handle(() => link.disconnect());
-for (const button of buttons) button.onclick = handle(async () => {
-    const command = button.dataset.cmd;
+const sendCommand = handle(async command => {
     if (command.startsWith("io ")) { ioNote = ""; ioSelection = undefined; }
-    try { await link.send(command); }
+    try {
+        if (!link) throw new Error("请先连接串口");
+        await link.send(command);
+    }
     catch (e) { if (command.startsWith("io ")) ioNote = e.message; throw e; }
 });
+for (const button of buttons) button.onclick = () => sendCommand(button.dataset.cmd);
+el("command-form").onsubmit = event => {
+    event.preventDefault();
+    const input = el("command");
+    const command = input.value.trim();
+    if (!command) return;
+    if (link?.allowed(command)) input.value = "";
+    return sendCommand(command);
+};
 el("io-compare").onclick = handle(async () => {
     ioSelection = undefined;
     ioNote = "正在依次运行空载、CPU 和 GDMA；可停止本轮，中止后续对照。";
@@ -301,6 +322,7 @@ el("io-compare").onclick = handle(async () => {
         const result = await pending;
         ioNote = result.result === "pass" ? "三组对照完成。选一轮查看事务。" :
             `对照在轮次 ${result.run} 中止：${ioOutcomes[result.result]}。`;
+        note = ioNote;
     } catch (e) { ioNote = e.message; throw e; }
 });
 el("io-run").onchange = () => {
@@ -311,6 +333,7 @@ el("io-run").onchange = () => {
 function loadReplay(bytes, name) {
     session = replay(bytes, name);
     offline = true;
+    openView("monitor");
     ioNote = "";
     ioSelection = undefined;
     el("run").replaceChildren();

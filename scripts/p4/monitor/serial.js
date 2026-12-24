@@ -83,7 +83,8 @@ class Link {
         case "stop": case "watch 2": case "timer 3": return !!b.demo;
         case "echo P4": case "preview": return !!(b.echo || b.bench || exp);
         case "idle": case "steady": case "burst": return !!b.bench && !b.blocked;
-        default: return false;
+        default: return !!b.echo && /^echo [^\p{Cc}\p{Zl}\p{Zp}]+$/u.test(command) &&
+            new TextEncoder().encode(command).length <= 127;
         }
     }
 

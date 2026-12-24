@@ -40,10 +40,42 @@
 #io-alert { color:#ffbd83; margin:5px 0; }
 .io-card button { margin-top:7px; }
 [hidden] { display:none !important; }
+.views [aria-pressed=true] { background:#24695e; border-color:#72e4cb; font-weight:700; }
+.command-form { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:12px 0; }
+.command-form input { flex:1 1 190px; min-width:0; padding:6px 10px; border:1px solid #426079; border-radius:5px; background:#0e1c2a; color:inherit; font:inherit; }
+#console-view #log { min-height:130px; max-height:320px; padding:10px; background:#0e1c2a; border-radius:7px; }
 @media(max-width:680px){.io-grid{grid-template-columns:1fr}.io-card canvas{max-height:110px}.io-txn{grid-template-columns:repeat(3,minmax(0,1fr))}.io-flow li{padding:7px;font-size:12px}.io-progress{grid-template-columns:1fr}.io-control [data-cmd=stop]{margin-left:0}}
 </style>
 <header><h1>P4 / ArceOS 串口实验</h1><strong id="phase" role="status">未连接</strong></header>
 <nav><button id="connect">选择 USB 串口</button><button id="disconnect" disabled>断开</button><small>115200 · 8N1</small><button id="io-example" hidden>回放实测样例</button><label>选择日志 <input type="file" id="file" accept=".log,.txt,.json"></label></nav>
+<nav class="views" aria-label="演示页面">
+<button type="button" data-view="console" aria-controls="console-view" aria-pressed="true">控制台</button>
+<button type="button" data-view="monitor" aria-controls="monitor-view" aria-pressed="false">监控</button>
+</nav>
+<main id="console-view" aria-labelledby="console-title">
+<article class="io">
+<h2 id="console-title">板卡控制台</h2>
+<p>打开页面和连接串口都不会运行实验。发出命令后，到「监控」看板端结果；切换页面不影响正在运行的任务。</p>
+<div id="board"></div>
+<section class="io-control" aria-label="I/O 对照命令">
+<button data-cmd="help">探测固件</button><button data-cmd="sd info">识别 TF 卡</button><button id="io-compare" data-primary>依次运行三组对照</button><button data-cmd="io run idle">空载基线</button><button data-cmd="io run cpu">CPU 复制</button><button data-cmd="io run gdma">GDMA 复制</button><button data-cmd="io test-timeout">注入超时</button><button data-cmd="status">查询</button><button data-cmd="stop">停止本轮</button>
+</section>
+<div class="io-guide"><small id="io-card-state" aria-live="polite">TF 卡未探测</small><small>连接后先探测固件和 TF 卡。需要测量时，再手动选择一轮。</small></div>
+<p id="io-alert" role="alert"></p>
+<form id="command-form" class="command-form">
+<label for="command">串口命令</label><input id="command" placeholder="例如 help、status 或 echo P4" autocomplete="off" spellcheck="false" maxlength="127" disabled>
+<button id="send-command" disabled>发送</button>
+</form>
+<div id="alert" role="alert"></div>
+<details><summary>更多命令</summary>
+<section><button data-cmd="devices">探测 devices</button><button data-cmd="tasks">tasks</button><button data-cmd="echo P4">echo P4</button><button data-cmd="preview">预览 ×10</button><button data-cmd="watch 2">watch 2</button><button data-cmd="timer 3">timer 3</button></section>
+<section><b>实验 v1</b><button data-cmd="exp start idle">空闲</button><button data-cmd="exp start burst">突发 ×400 + 计算</button><button data-cmd="exp stop">中止实验</button><button data-cmd="exp status">查询</button><button data-cmd="exp export">读取已有轮次</button><small>10 ms × 1000 · 自动导出 · 核配置由固件决定</small></section>
+<section id="legacy" hidden><b>#51</b><button data-cmd="idle">idle</button><button data-cmd="steady">steady ×450</button><button data-cmd="burst">burst ×400 + 恢复</button><small>固件不支持中止</small></section>
+</details>
+<h3 id="source">串口记录 · 最近 100 行</h3><pre id="log" tabindex="0" aria-labelledby="source">等待串口连接。</pre>
+</article>
+</main>
+<main id="monitor-view" aria-labelledby="io-title" hidden>
 <article class="io" aria-labelledby="io-title">
 <div class="io-header"><div><h2 id="io-title">双核 I/O 对照</h2><p>持续读卡时，CPU 拷贝与 GDMA 如何影响校验吞吐和 10 ms 周期任务？</p></div><small id="io-source">等待数据</small></div>
 <ol class="io-flow" aria-label="读卡数据流">
@@ -51,28 +83,19 @@
 <li>片内复制<small id="io-copy">CPU memcpy / GDMA</small></li>
 <li>CRC32 校验<small id="io-check">CPU0 · 有界队列</small></li>
 </ol>
-<section class="io-control" aria-label="I/O 对照命令">
-<button data-cmd="help">探测固件</button><button data-cmd="sd info">识别 TF 卡</button><button id="io-compare" data-primary>依次运行三组对照</button><button data-cmd="io run idle">空载基线</button><button data-cmd="io run cpu">CPU 复制</button><button data-cmd="io run gdma">GDMA 复制</button><button data-cmd="io test-timeout">注入超时</button><button data-cmd="status">查询</button><button data-cmd="stop">停止本轮</button>
-</section>
-<div class="io-guide"><small id="io-card-state" aria-live="polite">TF 卡未探测</small><small>现场：先识别卡 → 跑三组 → 观察回收和重跑。</small></div>
-<p id="io-alert" role="alert"></p>
 <div class="io-progress"><span id="io-state" aria-live="polite">连接串口后探测固件，或载入实测日志。</span><progress id="io-progress" max="300" value="0" aria-label="周期采样进度"></progress></div>
 <div class="io-grid" id="io-grid"></div>
 <p class="io-meta" id="io-meta">图中各模式采用相同纵轴，橙色竖线表示跳点。</p>
 <label id="io-history">查看详细轮次 <select id="io-run" aria-label="选择 I/O 历史轮次"></select><span id="io-history-note"></span></label>
 <div id="io-trace"></div>
 </article>
-<article>
-<section><b>控制台</b><button data-cmd="help">help</button><button data-cmd="devices">探测 devices</button><button data-cmd="tasks">tasks</button><button data-cmd="status">status</button><button data-cmd="echo P4">echo P4</button><button data-cmd="preview">预览 ×10</button><button data-cmd="watch 2">watch 2</button><button data-cmd="timer 3">timer 3</button><button data-cmd="stop">停止观察 / 计时</button></section>
-<section><b>实验 v1</b><button data-cmd="exp start idle">空闲</button><button data-cmd="exp start burst">突发 ×400 + 计算</button><button data-cmd="exp stop">中止实验</button><button data-cmd="exp status">查询</button><button data-cmd="exp export">读取已有轮次</button><small>10 ms × 1000 · 自动导出 · 核配置由固件决定</small></section>
-<section id="legacy" hidden><b>#51</b><button data-cmd="idle">idle</button><button data-cmd="steady">steady ×450</button><button data-cmd="burst">burst ×400 + 恢复</button><small>固件不支持中止</small></section>
-<div id="board"></div><div id="alert" role="alert"></div></article>
+
 <article>
 <section><b>板端迟到 · µs</b><select id="run" aria-label="查看轮次"></select><button id="json">保存会话 JSON</button><button id="raw">原始 RX</button><button id="csv">结果 CSV</button><button id="samples">样本 CSV</button></section>
 <div style="overflow:auto"><table><thead><tr><th>轮次 / 配置</th><th>状态</th><th>实到</th><th>跳过</th><th>p50</th><th>p99</th><th>最大</th><th>收包 B</th><th>有效</th><th>溢出</th><th>有效 / s</th><th>PC 发</th><th>缺失</th><th>工作批</th></tr></thead><tbody id="rows"></tbody></table></div>
 <p id="detail"></p><canvas width="1100" height="168" id="plot" aria-label="按板端样本序号绘制的迟到曲线"></canvas>
 <small id="caption"></small></article>
 <details><summary>设备、任务与选中轮次</summary><pre id="info"></pre></details>
-<details open><summary id="source">串口记录 · 最近 100 行</summary><pre id="log"></pre></details>
+</main>
 <script src="monitor.js"></script><script src="serial.js"></script><script src="panel.js"></script>
 </html>

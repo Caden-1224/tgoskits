@@ -1,5 +1,7 @@
 "use strict";
 
+const linkIoCommand = typeof module === "undefined" ? ioCommand : require("./monitor.js").ioCommand;
+
 // One port owner. Only the reader feeds RX, including while writes are pending.
 class Link {
     constructor(session, port, now = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
@@ -46,7 +48,11 @@ class Link {
             const r = this.s.active;
             return exp && r?.kind === "exp" && !r.awaitingAck && !r.done && !r.report && !this.stopping;
         }
+        if (this.s.active?.kind === "io" && ["status", "stop"].includes(command)) {
+            return !this.s.active.awaitingAck && !this.ioControl;
+        }
         if (this.busy || this.s.active) return false;
+        if (linkIoCommand.test(command + "\n")) return !!b.io && !b.blocked;
         switch (command) {
         case "help": return true;
         case "devices": return !b.bench;
@@ -65,17 +71,19 @@ class Link {
     async send(command) {
         if (!this.allowed(command)) throw new Error("command unavailable");
         const stop = command === "exp stop";
-        if (stop) this.stopping = true;
+        const ioControl = this.s.active?.kind === "io" && ["status", "stop"].includes(command);
+        if (ioControl) this.ioControl = true;
+        else if (stop) this.stopping = true;
         else this.busy = true;
         const s = this.s;
         const board = s.board;
-        let run = stop ? s.active : null;
+        let run = stop || ioControl ? s.active : null;
         const current = () => !s.closed && s.board === board && s.active === (run ?? null);
         const write = async text => {
             if (!current()) throw new Error("session changed");
             const index = s.events.length;
             s.event("tx", text, this.now());
-            if (/^(bench|exp) start /.test(text)) run = s.active;
+            if (/^(bench|exp) start /.test(text) || linkIoCommand.test(text)) run = s.active;
             try {
                 await this.writer.write(new TextEncoder().encode(text));
             } catch (e) {
@@ -95,6 +103,14 @@ class Link {
         const echo = (prefix, i) => `echo ${prefix}${String(i).padStart(3, "0")}\r\n`;
         try {
             if (stop) return await write("\nexp stop\n");
+            if (ioControl) return await write(command + "\n");
+            if (linkIoCommand.test(command + "\n")) {
+                await write(command + "\n");
+                await wait(() => run.started || run.reason, 4000, "I/O START timeout");
+                await wait(() => run.report || run.reason, 12000, "I/O RESULT timeout");
+                if (run.reason) throw new Error(run.reason);
+                return;
+            }
             if (command === "exp export") {
                 const expected = board.statusRecord.run;
                 await write("exp export\n");
@@ -158,10 +174,11 @@ class Link {
             await write("bench report\n");
             await wait(() => run.state === "complete", 30000, "report timeout");
         } catch (e) {
-            if (run && current()) s.event("abort", e.message);
+            if (!ioControl && run && current()) s.event("abort", e.message);
             throw e;
         } finally {
-            if (!stop) {
+            if (ioControl) this.ioControl = false;
+            else if (!stop) {
                 this.busy = false;
                 this.stopping = false;
             }

@@ -52,6 +52,29 @@ fn supported_revision() -> bool {
     ((revision >> 21) & 4) | ((revision >> 4) & 3) == 3
 }
 
+#[cfg(feature = "arceos")]
+fn optional_l2_ram_available() -> bool {
+    // ESP32-P4 TRM Fig. 9.3-2. The 128 KiB and 256 KiB cache modes both
+    // expose the bank immediately below 0x4ff8_0000 as RAM.
+    const CACHE_PARTITION: usize = 0x3ff1_0278;
+    const CACHE_128_KIB: u32 = 1 << 9;
+    const CACHE_256_KIB: u32 = 1 << 10;
+    matches!(read_reg(CACHE_PARTITION), CACHE_128_KIB | CACHE_256_KIB)
+}
+
+/// Optional, linker-reserved L2 heap for the cumulative I/O console.
+#[cfg(feature = "arceos")]
+pub fn io_heap_region() -> Option<core::ops::Range<usize>> {
+    unsafe extern "C" {
+        static __io_heap_start: u8;
+        static __io_heap_end: u8;
+    }
+    if !supported_revision() || !optional_l2_ram_available() {
+        return None;
+    }
+    Some(core::ptr::addr_of!(__io_heap_start).addr()..core::ptr::addr_of!(__io_heap_end).addr())
+}
+
 // ESP32-P4 TRM: UART, Timer Group and Low-Power Watchdog registers.
 const UART0: usize = 0x500c_a000;
 const UART_STATUS: usize = UART0 + 0x1c;

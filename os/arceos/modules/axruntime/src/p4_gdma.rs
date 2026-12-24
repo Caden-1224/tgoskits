@@ -3,10 +3,10 @@
 use alloc::{boxed::Box, sync::Arc};
 use core::time::Duration;
 
-pub use ax_hal::platform::gdma::{CAPACITY, DESCRIPTOR_LIMIT, GUARD};
+pub use ax_hal::platform::gdma::{CAPACITY, DESCRIPTOR_LIMIT, GUARD, WINDOW};
 use ax_hal::{
     irq, percpu,
-    platform::gdma::{Channel, CompletionIrq, Event, RangeError, WINDOW},
+    platform::gdma::{Channel, CompletionIrq, Event, RangeError},
     time::monotonic_time,
 };
 use ax_lazyinit::OnceLock;
@@ -251,6 +251,42 @@ pub fn release_test_irq() {
     Channel::set_delivery(true);
 }
 
+/// CPU comparison using the same owned source and destination as the GDMA copy.
+pub fn copy_cpu(
+    len: usize,
+    fill: impl FnOnce(&mut [u8; WINDOW], &mut [u8; WINDOW]),
+    inspect: impl FnOnce(&[u8; WINDOW], &[u8; WINDOW]),
+) -> Result<(), Error> {
+    validate_blocking_context().map_err(|_| Error::Context)?;
+    let mut channel = take_channel()?;
+    if let Err(error) = channel.prepare(len) {
+        STATE.lock_irqsave().channel = Some(channel);
+        return Err(Error::Range(error));
+    }
+    channel
+        .buffers(|src, dst| {
+            fill(src, dst);
+            let range = GUARD..GUARD + len;
+            dst[range.clone()].copy_from_slice(&src[range]);
+            inspect(src, dst);
+        })
+        .expect("CPU owns prepared windows");
+    STATE.lock_irqsave().channel = Some(channel);
+    Ok(())
+}
+
+fn take_channel() -> Result<Channel, Error> {
+    INIT.get()
+        .ok_or(Error::NotReady)?
+        .as_ref()
+        .map_err(|e| *e)?;
+    let mut state = STATE.lock_irqsave();
+    if state.isolated {
+        return Err(Error::Isolated);
+    }
+    state.channel.take().ok_or(Error::Busy)
+}
+
 fn copy_inner(
     len: usize,
     timeout: Duration,
@@ -260,18 +296,8 @@ fn copy_inner(
 ) -> Result<Report, Error> {
     validate_blocking_context().map_err(|_| Error::Context)?;
     let target = current_thread_handle().map_err(|_| Error::Context)?;
-    INIT.get()
-        .ok_or(Error::NotReady)?
-        .as_ref()
-        .map_err(|e| *e)?;
     let slot = Arc::new(TaskNotification::reserve().map_err(|_| Error::Notification)?);
-    let mut channel = {
-        let mut state = STATE.lock_irqsave();
-        if state.isolated {
-            return Err(Error::Isolated);
-        }
-        state.channel.take().ok_or(Error::Busy)?
-    };
+    let mut channel = take_channel()?;
     let tail = match channel.prepare(len) {
         Ok(tail) => tail,
         Err(error) => {

@@ -5,9 +5,54 @@
 <title>P4 · ArceOS 串口实验</title>
 <style>
 *{box-sizing:border-box}body{max-width:1240px;margin:auto;padding:18px;background:#101923;color:#e4edf4;font:14px/1.5 system-ui,sans-serif}header,nav,section{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px}h1{font-size:21px;margin:0 auto 0 0}b,small{color:#acc2d1}strong{background:#144d4d;color:#99ffdf;padding:6px 14px;border-radius:5px}strong[data-phase=replay]{background:#3b326a;color:#e1daff}strong[data-phase=busy]{background:#5b3b13;color:#ffdc9d}article{background:#182736;border:1px solid #2c4356;padding:12px;margin:10px 0;border-radius:8px}button,select,input::file-selector-button{background:#253e54;border:1px solid #426079;color:inherit;font:inherit;border-radius:5px;padding:5px 10px;cursor:pointer}button:hover:enabled,button:focus-visible{border-color:#63e0c5}button:disabled{opacity:.43;cursor:default}#connect{background:#146958}#alert{color:#ffbd83;white-space:pre-wrap}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}td,th{padding:6px;border-bottom:1px solid #304355}th{color:#97b2c7}td:first-child,th:first-child{text-align:left}tr.selected{background:#224c55}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:210px;overflow:auto;font:13px/1.5 monospace;margin:5px 0}canvas{display:block;width:100%;height:168px}#board,#detail{overflow-wrap:anywhere}#detail{color:#81e2cf}summary{cursor:pointer}p{margin:5px 0}input{max-width:100%}
+.io { padding:clamp(16px,3vw,32px); border-radius:16px; background:#112333; border-color:#36566d; }
+.io h2 { margin:0; font-size:clamp(24px,4vw,39px); letter-spacing:-.03em; line-height:1.15; }
+.io h3 { margin:0; font-size:16px; color:var(--accent); }
+.io-header { display:flex; align-items:start; justify-content:space-between; flex-wrap:wrap; gap:14px; }
+.io-header p { color:#abc2d5; margin-top:8px; }
+.io-header small,.io-control small { color:#abc2d5; }
+.io-flow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; padding:0; list-style:none; margin:20px 0; }
+.io-flow li { position:relative; padding:10px 14px; border:1px solid #38546a; border-radius:9px; color:#e5eff6; background:#1b3347; }
+.io-flow li + li::before { content:"→"; position:absolute; left:-12px; top:10px; color:#7cf2d0; font-weight:bold; }
+.io-flow small,.io-metrics small { display:block; }
+.io-control { margin:0 0 7px; }
+.io-control [data-primary] { background:#24695e; border-color:#5ca99c; }
+.io-control [data-cmd=stop] { margin-left:auto; }
+.io-progress { display:grid; grid-template-columns:1fr minmax(90px,240px); align-items:center; gap:12px; margin:12px 0; }
+.io-progress progress { width:100%; accent-color:#72e4cb; height:8px; }
+.io-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.io-card { min-width:0; padding:14px; background:#0e1c2a; border:1px solid #344c61; border-radius:11px; }
+.io-card[data-selected=true] { border-color:var(--accent); }
+.io-card header { margin:0; }
+.io-card header small { margin-left:auto; }
+.io-card canvas { height:auto; margin:9px 0 4px; }
+.io-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; font-variant-numeric:tabular-nums; }
+.io-metrics b { display:block; color:#f0f7fc; font-size:clamp(13px,1.8vw,20px); }
+.io-card p { font-size:12px; color:#9cb9cb; min-height:1.5em; }
+.io-meta { margin-top:16px; color:#acc2d1; }
+.io-txn { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); padding:0; list-style:none; gap:4px; margin:8px 0; }
+.io-txn li { padding:7px 8px; border-top:2px solid #5fc8bc; background:#1b3347; font-variant-numeric:tabular-nums; }
+.io-txn b { display:block; color:#e7f7ff; }
+.io-empty { color:#abc2d5; }
+@media(max-width:680px){.io-grid{grid-template-columns:1fr}.io-card canvas{max-height:110px}.io-txn{grid-template-columns:repeat(3,minmax(0,1fr))}.io-flow li{padding:7px;font-size:12px}.io-progress{grid-template-columns:1fr}.io-control [data-cmd=stop]{margin-left:0}}
 </style>
 <header><h1>P4 / ArceOS 串口实验</h1><strong id="phase" role="status">未连接</strong></header>
 <nav><button id="connect">选择 USB 串口</button><button id="disconnect" disabled>断开</button><small>115200 · 8N1</small><label>离线回放 <input type="file" id="file" accept=".log,.txt,.json"></label></nav>
+<article class="io" aria-labelledby="io-title">
+<div class="io-header"><div><h2 id="io-title">双核 I/O 对照</h2><p>持续读卡时，CPU 拷贝与 GDMA 如何影响校验吞吐和 10 ms 周期任务？</p></div><small id="io-source">等待数据</small></div>
+<ol class="io-flow" aria-label="读卡数据流">
+<li>TF 卡 · 只读<small id="io-read">SDMMC IDMAC 读块</small></li>
+<li>片内复制<small id="io-copy">CPU memcpy / GDMA</small></li>
+<li>CRC32 校验<small id="io-check">CPU0 · 有界队列</small></li>
+</ol>
+<section class="io-control" aria-label="I/O 对照命令">
+<button data-cmd="help">探测固件</button><button data-cmd="io run idle">空载基线</button><button data-cmd="io run cpu">CPU 复制</button><button data-cmd="io run gdma" data-primary>GDMA 复制</button><button data-cmd="io test-timeout">超时演练</button><button data-cmd="status">查询</button><button data-cmd="stop">停止</button>
+</section>
+<div class="io-progress"><span id="io-state" aria-live="polite">连接串口后探测固件，或载入实测日志。</span><progress id="io-progress" max="300" value="0" aria-label="周期采样进度"></progress></div>
+<div class="io-grid" id="io-grid"></div>
+<p class="io-meta" id="io-meta">图中各模式采用相同纵轴，橙色竖线表示跳点。</p>
+<div id="io-trace"></div>
+</article>
 <article>
 <section><b>控制台</b><button data-cmd="help">help</button><button data-cmd="devices">探测 devices</button><button data-cmd="tasks">tasks</button><button data-cmd="status">status</button><button data-cmd="echo P4">echo P4</button><button data-cmd="preview">预览 ×10</button><button data-cmd="watch 2">watch 2</button><button data-cmd="timer 3">timer 3</button><button data-cmd="stop">停止观察 / 计时</button></section>
 <section><b>实验 v1</b><button data-cmd="exp start idle">空闲</button><button data-cmd="exp start burst">突发 ×400 + 计算</button><button data-cmd="exp stop">中止实验</button><button data-cmd="exp status">查询</button><button data-cmd="exp export">读取已有轮次</button><small>10 ms × 1000 · 自动导出 · 核配置由固件决定</small></section>

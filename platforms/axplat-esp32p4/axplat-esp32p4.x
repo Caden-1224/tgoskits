@@ -7,8 +7,8 @@ VM_LOAD_ADDRESS = 0x40000000;
 
 MEMORY {
     FLASH (rx) : ORIGIN = 0x40000000, LENGTH = 16M
-    /* Optional L2 SRAM below the ordinary 512 KiB-cache-safe RAM. GDMA
-     * checks the ROM's cache partition before the CPU or device uses it. */
+    /* This L2 bank is RAM only in the supported 128/256 KiB cache layouts. */
+    IO_HEAP (rw) : ORIGIN = 0x4ff75000, LENGTH = 32K
     DMA_RAM (rw) : ORIGIN = 0x4ff7d000, LENGTH = 12K
     RAM (rwx) : ORIGIN = 0x4ff80000, LENGTH = 0x296b0
 }
@@ -76,6 +76,8 @@ SECTIONS {
     __kernel_code_end = ALIGN(__cpu1_stack_top, 4096);
     __heap_limit = (ORIGIN(RAM) + LENGTH(RAM)) & ~4095;
     _end = __kernel_code_end;
+    __io_heap_start = ORIGIN(IO_HEAP);
+    __io_heap_end = ORIGIN(IO_HEAP) + LENGTH(IO_HEAP);
     .dma (NOLOAD) : ALIGN(128) {
         *(.dma.p4_gdma)
         *(.dma.p4_sdmmc)
@@ -85,6 +87,8 @@ SECTIONS {
 
 ASSERT(_head == ORIGIN(FLASH) + 8, "ROM direct boot enters at flash offset 8")
 ASSERT(__kernel_code_end + 64K <= __heap_limit, "not enough L2 RAM for the scheduler")
+ASSERT(__io_heap_start >= 0x4ff60000 && __io_heap_end <= ORIGIN(DMA_RAM),
+       "I/O heap must stay in the optional L2 bank below DMA RAM")
 ASSERT(ORIGIN(DMA_RAM) + LENGTH(DMA_RAM) <= ORIGIN(RAM), "GDMA overlaps kernel RAM")
 ASSERT(__CPU_LOCAL_AREA_PREFIX == ADDR(.percpu.template), "CPU area prefix is not first")
 ASSERT(__CPU_LOCAL_TEMPLATE_END + 1 == ADDR(.percpu.template) + SIZEOF(.percpu.template),

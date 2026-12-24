@@ -12,6 +12,11 @@ pub(crate) enum Command<'a> {
     #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
     SdInfo,
     #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+    Io {
+        mode: IoMode,
+        timeout_probe: bool,
+    },
+    #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
     SdRead {
         lba: u64,
         count: u8,
@@ -31,6 +36,25 @@ pub(crate) enum Command<'a> {
     Bench(&'a str),
     Echo(&'a str),
     Error(&'static str),
+}
+
+#[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IoMode {
+    Idle,
+    Cpu,
+    Gdma,
+}
+
+#[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+impl IoMode {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Cpu => "cpu",
+            Self::Gdma => "gdma",
+        }
+    }
 }
 
 pub(crate) struct Line {
@@ -110,6 +134,20 @@ fn parse(bytes: &[u8]) -> Command<'_> {
         ("sd", "info") => Command::SdInfo,
         #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
         ("sd", arg) => parse_sd_read(arg),
+        #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+        ("io", arg) => {
+            let (mode, timeout_probe) = match arg {
+                "run idle" => (IoMode::Idle, false),
+                "run cpu" => (IoMode::Cpu, false),
+                "run gdma" => (IoMode::Gdma, false),
+                "test-timeout" => (IoMode::Gdma, true),
+                _ => return Command::Error("USE io run idle|cpu|gdma | io test-timeout"),
+            };
+            Command::Io {
+                mode,
+                timeout_probe,
+            }
+        }
         #[cfg(feature = "p4-demo-console")]
         ("watch", arg) => match arg.parse() {
             Ok(n @ 1..=10) => Command::Watch(n),
@@ -162,6 +200,29 @@ fn parse_sd_read(arg: &str) -> Command<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+    #[test]
+    fn io_requires_a_known_mode_and_exact_arguments() {
+        for mode in [IoMode::Idle, IoMode::Cpu, IoMode::Gdma] {
+            let input = format!("io run {}", mode.label());
+            assert_eq!(
+                parse(input.as_bytes()),
+                Command::Io {
+                    mode,
+                    timeout_probe: false
+                }
+            );
+        }
+        assert_eq!(
+            parse(b"io test-timeout"),
+            Command::Io {
+                mode: IoMode::Gdma,
+                timeout_probe: true
+            }
+        );
+        assert!(matches!(parse(b"io run gdma extra"), Command::Error(_)));
+    }
+
     use super::*;
 
     #[test]

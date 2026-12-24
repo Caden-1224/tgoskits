@@ -49,11 +49,6 @@ const EOF: u32 = 1 << 30;
 const CACHE_WB_INV: usize = 0x4fc0_03fc;
 const CACHE_INV: usize = 0x4fc0_03e4;
 const L1_DCACHE: u32 = 1 << 4;
-// ESP-IDF rev3 cache_reg.h. For these partitions TRM Fig. 9.3-2
-// puts 0x4ff7_d000 in RAM. Never access it in a 512 KiB or unknown mode.
-const L2_CACHE_SIZE: usize = 0x3ff1_0278;
-const L2_CACHE_128K: u32 = 1 << 9;
-const L2_CACHE_256K: u32 = 1 << 10;
 /// Number of protected bytes before and after either data window.
 pub const GUARD: usize = 32;
 /// Extent of each CPU-accessible window, including both guard regions.
@@ -168,7 +163,7 @@ impl CompletionIrq {
 impl Channel {
     /// Take the pair once at driver startup, with its device source masked.
     pub fn claim(cpu: usize) -> Result<(Self, CompletionIrq, IrqId, usize), IrqError> {
-        if !matches!(read_reg(L2_CACHE_SIZE), L2_CACHE_128K | L2_CACHE_256K) {
+        if !crate::optional_l2_ram_available() {
             return Err(IrqError::Unsupported);
         }
         if CLAIMED.swap(true, Ordering::AcqRel) {

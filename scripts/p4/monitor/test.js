@@ -145,6 +145,37 @@ test("v1 rejects gaps, mixed runs, invalid units, changed summary, malformed UTF
     assert.equal(s.runs[0].samples.length, 0);
 });
 
+function ioStart(run, mode = "gdma", kind = "normal") {
+    return `P4_IO_START run=${run} mode=${mode} planned=3 period_ms=10 lba=30535676 blocks=4 read_hart=1 check_hart=0 queue_depth=2 start_kind=${kind}\n`;
+}
+
+function ioResult(run, { mode = "gdma", outcome = "pass", duration = 30000, bytes = 2048 } = {}) {
+    return `P4_IO_SAMPLES run=${run} offset=0 values=4,-,7\n` +
+        `P4_IO_RESULT run=${run} mode=${mode} result=${outcome} planned=3 samples=2 skips=1 p50_us=4 p99_us=7 max_us=7 ` +
+        `verified_bytes=${bytes} tail_bytes=0 duration_us=${duration} queue_high=${bytes ? 1 : 0} background=3 errors=0 error=- queue_free=2\n`;
+}
+
+const ioTrace = "P4_IO_TXN run=1 seq=1 lba=30535676 read_us=15000 copy_us=15020 enqueue_us=15025 " +
+    "resume_us=15030 check_us=15060 read_hart=1 copy_hart=1 check_hart=0 sd_irq_hart=1 gdma_irq_hart=1 sd_gen=2 gdma_gen=1 trace_clock_us=1\n";
+
+test("#57 replays I/O samples, transfer trace and distinct run outcomes", () => {
+    const valid = ioStart(1) + ioTrace + ioResult(1);
+    const s = parse("P4_IO_MEMORY bytes=32768\nP4_UART_READY transport=uart0-rx-irq\n" + valid +
+        ioStart(2, "idle") + ioResult(2, { mode: "idle", bytes: 0 }) +
+        ioStart(3, "gdma", "timeout_probe") + ioResult(3, { outcome: "timeout", duration: 24000, bytes: 0 }) +
+        "P4_IO_CARD_OK reader_hart=1\n");
+    assert.deepEqual(s.errors, []);
+    assert.equal(s.board.ioMemory, 32768);
+    assert.deepEqual(s.runs.map(r => r.report.result), ["pass", "pass", "timeout"]);
+    assert.deepEqual(s.runs[0].samples.map(p => p.late_us), [4, null, 7]);
+    assert.equal(roundTrip(s).runs[0].transaction.sd_gen, 2);
+    for (const invalid of [valid.replace("sd_gen=2", "sd_gen=0"), valid.replace("offset=0", "offset=1"),
+        valid.replace("max_us=7", "max_us=8"), valid.replace("queue_free=2", "queue_free=1"),
+        valid.replace(ioTrace, ""), valid.replace(ioResult(1), "")]) {
+        assert.equal(parse(invalid).runs[0].state, "incomplete");
+    }
+});
+
 function mock(onWrite, sleep) {
     const s = new Session("mock");
     const writes = [];
@@ -214,6 +245,29 @@ test("stop during delay suppresses load, preserves partial export and allows nex
     s.feed(Buffer.from(raw.slice(devices.length).replaceAll("run=2", "run=3")));
     await link.disconnect();
     assert.deepEqual(roundTrip(s).runs.map(r => [r.state, r.samples.length]), [["incomplete", 2], ["complete", 1000]]);
+});
+
+test("#57 Web Serial can stop an acknowledged I/O run and replay its drained result", async () => {
+    let stopped = false;
+    const { s, link, writes } = mock(text => {
+        if (text === "io run gdma\n") return ioStart(1);
+        if (text === "status\n") return "P4_IO_STATUS run=1 mode=gdma state=running samples=2 verified_bytes=2048\n";
+        if (text === "stop\n") return "OK io=draining reply_us=9\n" + ioTrace + ioResult(1, { outcome: "cancelled", duration: 20000 });
+    }, async () => {
+        if (!stopped && link.allowed("stop")) {
+            stopped = true;
+            assert.equal(link.allowed("io run cpu"), false);
+            await link.send("status");
+            await link.send("stop");
+        }
+    });
+    assert.equal(link.allowed("io run gdma"), false);
+    s.feed(Buffer.from("I/O: io run idle|cpu|gdma | io test-timeout | status | stop\n"));
+    await link.send("io run gdma");
+    assert.deepEqual(writes, ["io run gdma\n", "status\n", "stop\n"]);
+    assert.equal(link.allowed("io run gdma"), true);
+    await link.disconnect();
+    assert.equal(roundTrip(s).runs[0].report.result, "cancelled");
 });
 
 test("disconnect, reset or missing acknowledgement prevents the queued burst", async () => {

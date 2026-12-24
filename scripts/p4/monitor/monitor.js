@@ -6,6 +6,7 @@ const FORMAT = "p4-monitor/1";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const cases = ["idle", "steady", "burst"];
+const ioCommand = /^io (?:run (idle|cpu|gdma)|(test-timeout))\n$/;
 
 function check(ok, message = "invalid frame") {
     if (!ok) throw new Error(message);
@@ -83,7 +84,7 @@ class Session {
         if (this.active) {
             this.active.state = "incomplete";
             this.active.reason = reason;
-            if (["bench", "exp"].includes(this.active.kind)) this.board.blocked = true;
+            if (["bench", "exp", "io"].includes(this.active.kind)) this.board.blocked = true;
             this.active = null;
         }
         if (this.errors.length < 100) this.errors.push({ offset: this.size, reason });
@@ -123,7 +124,13 @@ class Session {
         if (type === "abort") return this.fail(text);
         const command = /^bench start (idle|steady|burst)\n$/.exec(text);
         const exp = /^exp start (idle|burst)\n$/.exec(text);
-        if (type === "tx" && exp) {
+        const io = ioCommand.exec(text);
+        if (type === "tx" && io) {
+            check(!this.active && this.board.io, "I/O unavailable");
+            const run = this.begin("io", { mode: io[1] ?? "gdma", start_kind: io[2] ? "timeout_probe" : "normal" });
+            run.awaitingAck = true;
+            run.overflows = 0;
+        } else if (type === "tx" && exp) {
             check(!this.active && this.board.devices?.experiment === 1, "experiment unavailable");
             const run = this.begin("exp", { case: exp[1], group: this.board.devices.group });
             run.tx = { count: 0, bytes: 0 };
@@ -151,6 +158,93 @@ class Session {
         }
     }
 
+    integratedIO(line) {
+        const f = fields(line);
+        const frame = line.split(" ", 1)[0];
+        if (frame === "P4_IO_MEMORY") {
+            numbers(f, "bytes");
+            this.board.ioMemory = f.bytes;
+            return;
+        }
+        numbers(f, "run");
+        if (frame === "P4_IO_STATUS") {
+            if (f.run === 0) {
+                check(f.state === "ready", "invalid idle I/O status");
+            } else {
+                numbers(f, "samples verified_bytes");
+                check(["idle", "cpu", "gdma"].includes(f.mode) && ["running", "draining"].includes(f.state),
+                    "invalid active I/O status");
+            }
+            this.board.io = true;
+            this.board.ioStatus = f;
+            return;
+        }
+        if (frame === "P4_IO_START") {
+            numbers(f, "planned period_ms lba blocks read_hart check_hart queue_depth");
+            check(f.run > 0 && f.planned > 0 && f.planned <= 1000 && f.period_ms > 0 && f.blocks > 0 &&
+                f.queue_depth > 0 && [0, 1].includes(f.read_hart) && f.check_hart === 0 &&
+                ["idle", "cpu", "gdma"].includes(f.mode) &&
+                (f.start_kind === "normal" || (f.mode === "gdma" && f.start_kind === "timeout_probe")), "invalid I/O start");
+            const r = this.active ?? this.begin("io", f);
+            check(r.kind === "io" && !r.started && r.config.mode === f.mode &&
+                r.config.start_kind === f.start_kind, "I/O start mismatch");
+            Object.assign(r.config, f);
+            r.started = true;
+            r.awaitingAck = false;
+            r.overflows ??= 0;
+            this.board.io = true;
+            return;
+        }
+        const r = this.active;
+        check(r?.kind === "io" && r.started && f.run === r.config.run, "I/O record without matching start");
+        const c = r.config;
+        if (frame === "P4_IO_PROGRESS") {
+            numbers(f, "samples verified_bytes blocks queue_high max_us");
+            check(f.mode === c.mode && f.samples <= c.planned && f.blocks * 512 === f.verified_bytes &&
+                f.queue_high <= c.queue_depth, "invalid I/O progress");
+            r.progress = f;
+        } else if (frame === "P4_IO_TXN") {
+            numbers(f, "seq lba read_us copy_us enqueue_us resume_us check_us read_hart copy_hart check_hart sd_irq_hart sd_gen gdma_gen trace_clock_us");
+            check(!r.transaction && c.mode !== "idle" && f.seq > 0 && f.sd_gen > 0 && f.lba === c.lba &&
+                f.read_us <= f.copy_us && f.copy_us <= f.enqueue_us && f.enqueue_us <= f.resume_us && f.resume_us <= f.check_us &&
+                f.read_hart === c.read_hart && f.copy_hart === c.read_hart && f.check_hart === c.check_hart &&
+                [0, 1].includes(f.sd_irq_hart) && (c.mode === "gdma" ? [0, 1].includes(f.gdma_irq_hart) && f.gdma_gen > 0 :
+                    f.gdma_irq_hart === "-" && f.gdma_gen === 0), "invalid I/O transaction");
+            r.transaction = f;
+        } else if (frame === "P4_IO_SAMPLES") {
+            numbers(f, "offset");
+            const values = String(f.values).split(",");
+            check(f.values != null && f.offset === r.samples.length && values.length <= 24 &&
+                f.offset + values.length <= c.planned, "I/O sample offsets");
+            for (const value of values) {
+                const late_us = value === "-" ? null : Number(value);
+                check(late_us === null || (/^\d+$/.test(value) && Number.isSafeInteger(late_us)), "invalid I/O sample");
+                r.samples.push({ sample: r.samples.length + 1, late_us });
+            }
+        } else if (frame === "P4_IO_RESULT") {
+            numbers(f, "planned samples skips p50_us p99_us max_us verified_bytes tail_bytes duration_us queue_high background errors queue_free");
+            const values = r.samples.map(p => p.late_us).filter(x => x !== null).sort((a, b) => a - b);
+            const percentile = fraction => values[Math.ceil(values.length * fraction) - 1] ?? 0;
+            const blockBytes = c.blocks * 512;
+            check(f.mode === c.mode && f.planned === c.planned && f.samples === values.length &&
+                f.samples + f.skips === r.samples.length && f.p50_us === percentile(0.50) &&
+                f.p99_us === percentile(0.99) && f.max_us === percentile(1) &&
+                f.verified_bytes % blockBytes === 0 && f.tail_bytes % blockBytes === 0 &&
+                f.duration_us <= c.planned * c.period_ms * 1000 && f.queue_high <= c.queue_depth &&
+                ["pass", "timeout", "cancelled", "error"].includes(f.result), "I/O result disagrees with samples or configuration");
+            check(f.result === "error" ? f.errors > 0 && f.error !== "-" : f.errors === 0 && f.error === "-" &&
+                f.queue_free === c.queue_depth, "invalid I/O drain");
+            check((f.result !== "pass" || (c.start_kind === "normal" && r.samples.length === c.planned &&
+                f.duration_us === c.planned * c.period_ms * 1000 && r.overflows === 0 &&
+                (c.mode === "idle" ? f.verified_bytes === 0 && f.tail_bytes === 0 : (f.verified_bytes > 0 && r.transaction)))) &&
+                (f.result !== "timeout" || c.start_kind === "timeout_probe"), "unexpected I/O outcome");
+            r.report = f;
+            this.finish();
+        } else {
+            check(false, "unknown I/O record");
+        }
+    }
+
     bench(name) {
         const r = this.begin("bench", { ...this.board.bench, case: name });
         r.echoes = [];
@@ -175,10 +269,10 @@ class Session {
         else if ((m = /^P4_SMP_START online=([01,]+) /.exec(line))) b.online = m[1];
         else if ((m = /^Serial console ready \(([^)]+)\)/.exec(line))) {
             if (r) this.fail("console restarted");
-            this.board = { firmware: b.firmware, online: b.online, transport: m[1], ready: true };
+            this.board = { firmware: b.firmware, online: b.online, ioMemory: b.ioMemory, transport: m[1], ready: true };
         } else if (line.startsWith("P4_UART_READY ")) {
             if (r) this.fail("console restarted");
-            this.board = { firmware: b.firmware, online: b.online, transport: fields(line).transport, ready: true };
+            this.board = { firmware: b.firmware, online: b.online, ioMemory: b.ioMemory, transport: fields(line).transport, ready: true };
         } else if (line.startsWith("P4_UART_BENCH_READY ")) {
             if (r) this.fail("benchmark restarted");
             delete b.bench;
@@ -190,10 +284,12 @@ class Session {
         } else if (line.startsWith("OK commands=help,echo_") || /^Info: .*echo <text>/.test(line)) b.echo = true;
         if (/^Live: watch .*\| timer .*\| stop$/.test(line)) b.demo = true;
         if (/^Info: status \|/.test(line)) b.status = true;
+        if (line === "I/O: io run idle|cpu|gdma | io test-timeout | status | stop") b.io = true;
         if (line.startsWith("Boot checks: ")) b.checks = line;
         if (line.startsWith("P4_UART_RX_OVERFLOW ")) {
             this.overflows++;
             if (r?.kind === "bench") r.overflowLines++;
+            if (r?.kind === "io") r.overflows++;
         }
         if (/^(Timeout after |Recovery missing reply|P4_BENCH_ALL_FAIL|panicked at |ARCEOS_PANIC)/.test(line)) return this.fail(line);
         if (line.startsWith("P4_HOST_WRITE ")) {
@@ -202,6 +298,14 @@ class Session {
             check(r?.kind === "exp" && r.config.run === f.run && r.config.case === "burst" && !r.tx &&
                 f.frames === 400 && f.end_ms >= f.start_ms, "host write mismatch");
             r.tx = { count: f.frames, bytes: f.bytes, start_host_ms: f.start_ms, end_host_ms: f.end_ms };
+            return;
+        }
+        if (/^P4_IO_(?:CARD|EMPTY)_OK\b/.test(line)) return;
+        if (/^P4_IO_\w+ /.test(line)) return this.integratedIO(line);
+        if (r?.kind === "io" && r.awaitingAck && /^ERR /.test(line)) {
+            r.reason = line;
+            r.state = "incomplete";
+            this.active = null;
             return;
         }
         const last = this.runs.at(-1);
@@ -466,7 +570,7 @@ function summary(r) {
         compute_cpu: f.compute_cpu, work: f.work, period_ms: f.period_ms, recovered: r.recovered,
         write_start_host_ms: r.tx?.start_host_ms, write_end_host_ms: r.tx?.end_host_ms,
         sleep_ns: r.config.sleep_ns, planned: f.planned, observed: f.observed ?? f.samples,
-        skipped: f.skipped, late_over_period: f.late_over_period, overruns: f.overruns,
+        skipped: f.skipped ?? f.skips, late_over_period: f.late_over_period, overruns: f.overruns,
         p50_us: us("p50"), p99_us: us("p99"), max_us: us("max"), window_ms: f.window_ms,
         rx_bytes: r.rx?.rx_bytes, echo_ok: r.rx?.echo_ok, overflows: r.rx?.overflows,
         discarded_bytes: r.rx?.discarded_bytes, overflow_lines: r.overflowLines,
@@ -474,7 +578,13 @@ function summary(r) {
         frames: r.rx?.frames, unique: r.rx?.unique, duplicate: r.rx?.duplicate, reordered: r.rx?.reordered,
         rejected: r.rx?.rejected, valid_per_s: r.rx && f.window_ms ? Number((((r.rx.unique ?? r.rx.echo_ok) * 1000) / f.window_ms).toFixed(2)) : undefined,
         pc_sent: pc.sent, pc_bytes: pc.bytes, pc_unique: pc.unique, pc_missing: pc.missing, pc_duplicate: pc.duplicate,
-        pc_reordered: pc.reordered, recovery_sent: pc.recovery?.sent, recovery_unique: pc.recovery?.unique };
+        pc_reordered: pc.reordered, recovery_sent: pc.recovery?.sent, recovery_unique: pc.recovery?.unique,
+        io_result: f.result, io_error: f.error, io_verified_bytes: f.verified_bytes, io_tail_bytes: r.kind === "io" ? f.tail_bytes : undefined,
+        io_duration_us: f.duration_us, io_queue_high: f.queue_high, io_background: f.background,
+        io_uart_overflows: r.overflows, io_lba: r.kind === "io" ? r.config.lba : undefined,
+        io_read_hart: r.transaction?.read_hart, io_copy_hart: r.transaction?.copy_hart,
+        io_check_hart: r.transaction?.check_hart, io_sd_irq_hart: r.transaction?.sd_irq_hart,
+        io_gdma_irq_hart: r.transaction?.gdma_irq_hart };
 }
 
 function csv(s, samples = false) {
@@ -521,7 +631,7 @@ function replay(bytes, name) {
 }
 
 if (typeof module !== "undefined") {
-    module.exports = { Session, replay, save, summary, csv, traffic };
+    module.exports = { Session, replay, save, summary, csv, traffic, ioCommand };
     if (require.main === module) {
         const [file, format = "csv"] = process.argv.slice(2);
         check(file && ["csv", "samples", "json"].includes(format), "node monitor.js FILE [csv|samples|json]");

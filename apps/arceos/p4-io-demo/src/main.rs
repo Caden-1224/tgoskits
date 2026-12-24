@@ -41,6 +41,12 @@ mod dma;
     not(feature = "p4-uart-bench")
 ))]
 mod experiment;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "p4-demo-console",
+    not(feature = "p4-uart-bench")
+))]
+mod integrated_io;
 #[cfg(feature = "esp32p4")]
 mod line;
 #[cfg(all(

@@ -40,6 +40,7 @@ impl From<sdmmc::Error> for Error {
 
 pub struct Report<T> {
     pub summary: T,
+    pub generation: u32,
     pub irq_hart: usize,
     pub resume_hart: usize,
     pub elapsed_us: u128,
@@ -213,10 +214,35 @@ pub fn info() -> Result<CardInfo, Error> {
     Ok(Session::open()?.info())
 }
 
+/// Holds an identified card selected across consecutive bounded reads.
+pub struct Reader(Session);
+
+impl Reader {
+    pub fn open() -> Result<Self, Error> {
+        validate_blocking_context().map_err(|_| Error::Context)?;
+        Ok(Self(Session::open()?))
+    }
+
+    pub fn num_blocks(&self) -> u64 {
+        self.0.info().blocks
+    }
+
+    /// Provides the bytes only after successful DMA retirement.
+    pub fn read<R>(
+        &mut self,
+        lba: u64,
+        count: u8,
+        withhold_irq: bool,
+        accept: impl FnOnce(&[u8]) -> R,
+    ) -> Result<Report<R>, Error> {
+        validate_blocking_context().map_err(|_| Error::Context)?;
+        transfer(&mut self.0, lba, count, withhold_irq, accept)
+    }
+}
+
 /// Withholding delivery exercises the real IDMAC transfer and timer recovery.
 pub fn read(lba: u64, count: u8, withhold_irq: bool) -> Result<Report<ReadSummary>, Error> {
-    validate_blocking_context().map_err(|_| Error::Context)?;
-    transfer(&mut Session::open()?, lba, count, withhold_irq, |bytes| {
+    Reader::open()?.read(lba, count, withhold_irq, |bytes| {
         let mut crc32 = [0; MAX_BLOCKS as usize];
         for (crc, block) in crc32.iter_mut().zip(bytes.as_chunks::<BLOCK>().0) {
             *crc = block_crc32(block);
@@ -282,6 +308,7 @@ fn transfer<R>(
     match request.outcome {
         Some(Outcome::Irq(irq_hart)) => Ok(Report {
             summary: retired?.ok_or(Error::Context)?,
+            generation,
             irq_hart,
             resume_hart,
             elapsed_us,
@@ -294,7 +321,8 @@ fn transfer<R>(
     }
 }
 
-fn block_crc32(bytes: &[u8]) -> u32 {
+/// CRC32 used by the read-only console summary.
+pub fn block_crc32(bytes: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &byte in bytes {
         crc ^= u32::from(byte);

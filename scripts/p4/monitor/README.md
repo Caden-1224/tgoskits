@@ -12,6 +12,7 @@
 | `project/evidence/p4-bsp/51/reproduction/final-irq-run.log` | #51 的 idle、steady、burst 三轮汇总，突发溢出 11 次，恢复 20/20。该格式没有逐点样本 |
 | `project/evidence/p4-bsp/51/reproduction/final-poll-run.log` | 历史启动超时，零轮结果 |
 | `scripts/p4/experiment.ps1` 保存的 UTF-8 日志 | v1 逐轮曲线、实际核号、工作批数、编号收包和丢失。保留 `P4_HOST_WRITE` 以核对实际发送量 |
+| `scripts/p4/io-check.ps1` 保存的 UTF-8 日志 | #57 空载、CPU 复制、GDMA 复制的校验吞吐与周期迟到，首个校验成功事务的核号与时间线，以及停止和超时结果 |
 
 在仓库根目录用 Node.js 22 或更新版运行测试和命令行回放。测试使用本地 `project/` 下的原始证据，普通源码检出可能不含这些日志。
 
@@ -34,6 +35,10 @@ node scripts/p4/monitor/monitor.js project/evidence/p4-bsp/50/reproduction/final
 2. 选“空闲”或“突发 ×400 + 计算”。收到 `P4_EXP_START` 后，空闲不发送输入，突发等待 200 ms 后一次写入 `load <run> 000` 至 `399`，以 LF 结尾。浏览器保持前台。计算负载由固件启动，核号、工作量和优先级由固件决定。窗口内不轮询、不绘图。中止使用 `exp stop`，保留不完整结果。
 3. `P4_EXP_DONE` 后自动发送 `exp export`，突发先补 LF。收到 `P4_EXP_END` 后发送 `echo recovered`，查看恢复回复。等待 START、DONE、END 和恢复回显的上限分别为 5、15、15 和 5 秒。超时、断线、复位时检查错误和原始记录，先保存会话再重连。断开只能停 PC 后续写入，板端是否停载需另行确认。
 4. #54 用 A、B、C 核对同核和跨核恢复。三轮空闲和三轮突发是可选压力对照。每轮检查 10 ms、1000 个计划点、观测核 CPU0、实际 ISR 和消费者核（A 为 0/0，B 为 1/1，C 为 1/0），对照同一计算配置。换固件前保存 JSON 和两种 CSV，记录各自固件哈希。过载与中止分列。不要把 `irq_target` 当作实测 ISR 核，或以组别推算核号。
+
+#57 在 `help` 显示 `I/O` 后开放。依次运行“空载基线”“CPU 复制”“GDMA 复制”。通常每轮 300 个 10 ms 采样点。对照区按同一次启动和同一块范围、采样参数与核号选择各模式最近的完整通过轮次。曲线共用 µs 纵轴，橙色标记跳点。校验吞吐以测量窗口内通过 CRC32 的字节计算，窗口结束后排空的字节单列。板端时间线以首个校验成功事务的读完成时刻为零点。
+
+运行时可点“查询”或“停止”。等板端报告 `cancelled` 且队列排空后可重启。“超时演练”在板端屏蔽 SDMMC 完成通知，不等同于手动停止；结果单独标为 `timeout`。实板冷插卡后才运行读卡模式，卡槽保持只读。
 
 旧 #51 仅在 `P4_UART_BENCH_READY` 后开放 `bench start` 和自动 `bench report`。steady 为 450 个 S 帧，每 20 ms 一个。burst 为一次写入 400 个 B 帧，等待 5.5 秒，补 LF 再逐个确认 20 个 R 帧。面板节奏与 [PowerShell 基准脚本](../uart-bench-check.ps1) 有差异。#51 无板端实验停止、计算或逐点导出。普通 `stop` 只用于观察和倒计时。
 

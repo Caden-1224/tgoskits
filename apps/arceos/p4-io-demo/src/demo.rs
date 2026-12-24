@@ -11,7 +11,7 @@ use ax_std::{
 use super::freertos_probe;
 use super::println;
 
-fn blinks() -> usize {
+pub(super) fn blinks() -> usize {
     #[cfg(feature = "p4-freertos")]
     {
         freertos_probe::blinks()
@@ -43,7 +43,7 @@ pub(super) struct Live {
 }
 
 impl Live {
-    #[cfg(all(feature = "smp", not(feature = "p4-uart-bench")))]
+    #[cfg(not(feature = "p4-uart-bench"))]
     pub(super) fn active(&self) -> bool {
         self.remaining != 0 || self.alarm.is_some()
     }

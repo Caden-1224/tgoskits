@@ -18,6 +18,12 @@ use ax_std::{
     not(feature = "p4-uart-bench")
 ))]
 use super::experiment;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "p4-demo-console",
+    not(feature = "p4-uart-bench")
+))]
+use super::integrated_io;
 use super::line::{Command, LINE_LIMIT, Line};
 
 // Drain the bounded queue ahead of the RX worker and the FIFO 1 timer service.
@@ -32,6 +38,12 @@ const UART_PRIORITY: u8 = if cfg!(all(
 };
 
 const TICKER_PRIORITY: u8 = 10;
+#[cfg(all(
+    target_arch = "riscv32",
+    feature = "p4-demo-console",
+    not(feature = "p4-uart-bench")
+))]
+const IO_UART_PRIORITY: u8 = 9;
 #[cfg(not(feature = "p4-static-ticker"))]
 const UART_TICKER_STACK_SIZE: usize = if cfg!(feature = "p4-freertos") {
     6 * 1024
@@ -167,6 +179,15 @@ fn ticker() {
         } else if !RECEIVED_INPUT.load(Ordering::Relaxed) {
             IDLE.record(latency);
         }
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        if let Some(next) = integrated_io::tick(deadline, resumed) {
+            deadline = next;
+            continue;
+        }
         // No catch-up sample after a stall.
         deadline = deadline.max(resumed);
     }
@@ -282,7 +303,10 @@ pub(super) fn serve() -> ! {
         feature = "p4-demo-console",
         not(feature = "p4-uart-bench")
     ))]
-    super::dma::init();
+    {
+        super::dma::init();
+        integrated_io::init_memory();
+    }
     // Publish readiness only after the observer has been registered. The
     // benchmark owns the static slot and initializes its own sampler below.
     if !cfg!(feature = "p4-uart-bench") {
@@ -390,7 +414,41 @@ pub(super) fn serve() -> ! {
                                 feature = "p4-demo-console",
                                 not(feature = "p4-uart-bench")
                             ))]
-                            if experiment.handle(&command, live.active()) {
+                            if !integrated_io::active()
+                                && experiment.handle(&command, live.active())
+                            {
+                                continue;
+                            }
+                            #[cfg(all(
+                                target_arch = "riscv32",
+                                feature = "p4-demo-console",
+                                not(feature = "p4-uart-bench")
+                            ))]
+                            if integrated_io::active() {
+                                match command {
+                                    Command::Demo("stop") => {
+                                        integrated_io::request_stop();
+                                        respond("OK ", format_args!("io=draining"), received);
+                                        continue;
+                                    }
+                                    Command::Demo("status") | Command::Echo(_) | Command::Help => {}
+                                    _ => {
+                                        respond("ERR ", format_args!("io_active"), received);
+                                        continue;
+                                    }
+                                }
+                            }
+                            #[cfg(all(
+                                target_arch = "riscv32",
+                                feature = "p4-demo-console",
+                                not(feature = "p4-uart-bench")
+                            ))]
+                            if matches!(command, Command::Io { .. }) && live.active() {
+                                respond(
+                                    "ERR ",
+                                    format_args!("stop_watch_or_timer_first"),
+                                    received,
+                                );
                                 continue;
                             }
                             #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
@@ -449,6 +507,20 @@ pub(super) fn serve() -> ! {
                 .expect("wait for experiment input");
             continue;
         }
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        if integrated_io::active() {
+            integrated_io::poll();
+            if !integrated_io::active() {
+                thread::set_current_policy(SchedPolicy::Fifo {
+                    priority: UART_PRIORITY,
+                })
+                .expect("restore UART FIFO policy");
+            }
+        }
         if !cfg!(feature = "p4-quiet-demo") {
             IDLE.report_when_complete("idle", &mut idle_reported);
             ECHOES.report_when_complete("requests", &mut request_reported);
@@ -459,6 +531,16 @@ pub(super) fn serve() -> ! {
         let live_timeout = live.next_timeout(now);
         #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
         let timeout = live_timeout.unwrap_or(Duration::from_millis(IDLE_WAIT_MS));
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        let timeout = if integrated_io::active() {
+            timeout.min(Duration::from_millis(200))
+        } else {
+            timeout
+        };
         #[cfg(not(all(feature = "p4-demo-console", target_arch = "riscv32")))]
         let timeout = Duration::from_millis(IDLE_WAIT_MS);
         if let Some(input) = input.as_ref() {
@@ -554,6 +636,12 @@ fn reply(command: Command<'_>, received: Duration) {
                 "DMA: dma test | status\nSD: sd info | sd read <lba> <count> | sd test-timeout \
                  <lba> <count>"
             );
+            #[cfg(all(
+                target_arch = "riscv32",
+                feature = "p4-demo-console",
+                not(feature = "p4-uart-bench")
+            ))]
+            println!("I/O: io run idle|cpu|gdma | io test-timeout | status | stop");
             #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
             if let Some(at_ns) = first_help_ns {
                 let ready_ns = CONSOLE_READY_NS.load(Ordering::Acquire);
@@ -566,7 +654,33 @@ fn reply(command: Command<'_>, received: Duration) {
             }
         }
         #[cfg(all(feature = "p4-demo-console", target_arch = "riscv32"))]
-        Command::Demo(command) => super::demo::reply(command),
+        Command::Demo(command) => {
+            super::demo::reply(command);
+            #[cfg(not(feature = "p4-uart-bench"))]
+            if command == "status" {
+                integrated_io::status();
+            }
+        }
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        Command::Io {
+            mode,
+            timeout_probe,
+        } => match integrated_io::start(mode, timeout_probe) {
+            Ok(()) => {
+                // Keep stop/status responsive ahead of the FIFO 8 checker,
+                // without changing the FIFO 10 ticker or the default UART gate.
+                thread::set_current_policy(SchedPolicy::Fifo {
+                    priority: IO_UART_PRIORITY,
+                })
+                .expect("set I/O UART FIFO policy");
+                respond("OK ", format_args!("io=started"), received);
+            }
+            Err(error) => respond("ERR ", format_args!("{error}"), received),
+        },
         #[cfg(all(
             target_arch = "riscv32",
             feature = "p4-demo-console",
@@ -641,7 +755,7 @@ fn reply(command: Command<'_>, received: Duration) {
             feature = "p4-demo-console",
             not(feature = "p4-uart-bench")
         ))]
-        Command::DmaTest | Command::SdInfo | Command::SdRead { .. } => {
+        Command::DmaTest | Command::SdInfo | Command::SdRead { .. } | Command::Io { .. } => {
             respond("ERR ", format_args!("P4_REQUIRED"), received)
         }
         #[cfg(all(feature = "p4-demo-console", not(target_arch = "riscv32")))]

@@ -37,7 +37,8 @@ function Start-Run([string]$Command, [string]$Mode, [string]$Kind = 'normal') {
 }
 
 function Wait-Result([int]$Run, [string]$Mode, [string]$Outcome) {
-    $result = Wait-Line "^P4_IO_RESULT run=$Run " 12000
+    # The single-hart UART can take longer to export all 300 samples.
+    $result = Wait-Line "^P4_IO_RESULT run=$Run " 30000
     if ($result -notmatch " mode=$Mode result=$Outcome ") { throw "Unexpected result: $result" }
     if ($Outcome -ne 'error' -and $result -notmatch ' errors=0 error=- queue_free=2$') { throw "Incomplete drain: $result" }
     if ($Outcome -eq 'pass' -and $Mode -ne 'idle' -and $result -notmatch ' verified_bytes=[1-9]\d* ') {

@@ -1676,6 +1676,7 @@ dependencies = [
  "ax-percpu",
  "ax-plat",
  "cpu-local",
+ "sdmmc-host",
 ]
 
 [[package]]

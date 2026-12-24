@@ -13,7 +13,7 @@ quiet-demo = []
 default = []
 
 ext-ld = []
-esp32p4 = ["ax-hal/esp32p4", "ax-alloc/esp32p4-tlsf", "irq-framework/compact-registry"]
+esp32p4 = ["ax-hal/esp32p4", "ax-alloc/esp32p4-tlsf", "irq-framework/compact-registry", "ax-block/cache"]
 static-task-pool = ["ax-alloc/static-task-pool"]
 std-compat = []
 host-test = [

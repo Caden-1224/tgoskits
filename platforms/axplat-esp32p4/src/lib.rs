@@ -11,6 +11,10 @@ pub mod gdma;
 mod gdma_plan;
 #[cfg(feature = "arceos")]
 mod peripheral_irq;
+#[cfg(feature = "arceos")]
+pub mod sdmmc;
+#[cfg(feature = "arceos")]
+mod sdmmc_model;
 
 use core::{hint::spin_loop, ptr::without_provenance_mut};
 

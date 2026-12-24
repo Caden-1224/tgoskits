@@ -78,6 +78,7 @@ SECTIONS {
     _end = __kernel_code_end;
     .dma (NOLOAD) : ALIGN(128) {
         *(.dma.p4_gdma)
+        *(.dma.p4_sdmmc)
     } > DMA_RAM :NONE
     /DISCARD/ : { *(.eh_frame .eh_frame_hdr .comment .note .note.*) }
 }

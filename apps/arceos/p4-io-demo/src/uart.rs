@@ -550,7 +550,10 @@ fn reply(command: Command<'_>, received: Duration) {
                 feature = "p4-demo-console",
                 not(feature = "p4-uart-bench")
             ))]
-            println!("DMA: dma test | status");
+            println!(
+                "DMA: dma test | status\nSD: sd info | sd read <lba> <count> | sd test-timeout \
+                 <lba> <count>"
+            );
             #[cfg(all(target_arch = "riscv32", feature = "p4-cumulative"))]
             if let Some(at_ns) = first_help_ns {
                 let ready_ns = CONSOLE_READY_NS.load(Ordering::Acquire);
@@ -571,11 +574,76 @@ fn reply(command: Command<'_>, received: Duration) {
         ))]
         Command::DmaTest => super::dma::start(),
         #[cfg(all(
+            target_arch = "riscv32",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        Command::SdInfo => {
+            use ax_runtime::p4_sdmmc::{self, Error};
+            match p4_sdmmc::info() {
+                Ok(info) => respond(
+                    "OK ",
+                    format_args!(
+                        "sd=ready blocks={} block_bytes=512 addressing={} clock_hz=400000 width=1",
+                        info.blocks,
+                        if info.block_addressed {
+                            "block"
+                        } else {
+                            "byte"
+                        }
+                    ),
+                    received,
+                ),
+                Err(Error::Device(axplat_esp32p4::sdmmc::Error::NoResponse)) => {
+                    respond("OK ", format_args!("sd=no_response"), received)
+                }
+                Err(error) => respond("ERR ", format_args!("sd={error:?}"), received),
+            }
+        }
+        #[cfg(all(
+            target_arch = "riscv32",
+            feature = "p4-demo-console",
+            not(feature = "p4-uart-bench")
+        ))]
+        Command::SdRead {
+            lba,
+            count,
+            withhold_irq,
+        } => {
+            use ax_runtime::p4_sdmmc::{self, Error};
+            match p4_sdmmc::read(lba, count, withhold_irq) {
+                Ok(report) => respond(
+                    "OK ",
+                    format_args!(
+                        "sd=read lba={lba} blocks={count} bytes={} crc32={:08x?} guards=ok \
+                         irq_hart={} resume_hart={} elapsed_us={}",
+                        report.summary.bytes,
+                        &report.summary.crc32[..usize::from(count)],
+                        report.irq_hart,
+                        report.resume_hart,
+                        report.elapsed_us
+                    ),
+                    received,
+                ),
+                Err(Error::Timeout {
+                    resume_hart,
+                    elapsed_us,
+                }) => respond(
+                    "ERR ",
+                    format_args!("sd=timeout resume_hart={resume_hart} elapsed_us={elapsed_us}"),
+                    received,
+                ),
+                Err(error) => respond("ERR ", format_args!("sd={error:?}"), received),
+            }
+        }
+        #[cfg(all(
             not(target_arch = "riscv32"),
             feature = "p4-demo-console",
             not(feature = "p4-uart-bench")
         ))]
-        Command::DmaTest => respond("ERR ", format_args!("P4_REQUIRED"), received),
+        Command::DmaTest | Command::SdInfo | Command::SdRead { .. } => {
+            respond("ERR ", format_args!("P4_REQUIRED"), received)
+        }
         #[cfg(all(feature = "p4-demo-console", not(target_arch = "riscv32")))]
         Command::Demo(_) => respond("ERR ", format_args!("P4_REQUIRED"), received),
         #[cfg(feature = "p4-demo-console")]

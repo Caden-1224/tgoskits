@@ -11,7 +11,7 @@ publish = false
 [features]
 # Suppress successful CLIC probe details, never failure traces.
 quiet-demo = []
-arceos = ["dep:ax-cpu", "dep:ax-plat", "dep:ax-percpu", "dep:cpu-local", "dep:ax-lazyinit"]
+arceos = ["dep:ax-cpu", "dep:ax-plat", "dep:ax-percpu", "dep:cpu-local", "dep:ax-lazyinit", "dep:sdmmc-host"]
 # Run the isolated nested CLIC experiment before runtime timer ownership begins.
 cumulative-nested-probe = ["arceos"]
 smp = ["arceos", "ax-plat/smp"]
@@ -22,6 +22,7 @@ ax-plat = { workspace = true, optional = true }
 ax-percpu = { workspace = true, optional = true }
 cpu-local = { workspace = true, optional = true }
 ax-lazyinit = { workspace = true, optional = true }
+sdmmc-host = { workspace = true, optional = true }
 
 [[example]]
 name = "p4-hello"

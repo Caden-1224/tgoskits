@@ -9,6 +9,14 @@ pub(crate) enum Command<'a> {
     Demo(&'a str),
     #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
     DmaTest,
+    #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+    SdInfo,
+    #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+    SdRead {
+        lba: u64,
+        count: u8,
+        withhold_irq: bool,
+    },
     #[cfg(feature = "p4-demo-console")]
     Watch(u8),
     #[cfg(feature = "p4-demo-console")]
@@ -98,6 +106,10 @@ fn parse(bytes: &[u8]) -> Command<'_> {
         ("watch", "") => Command::Watch(5),
         #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
         ("dma", "test") => Command::DmaTest,
+        #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+        ("sd", "info") => Command::SdInfo,
+        #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+        ("sd", arg) => parse_sd_read(arg),
         #[cfg(feature = "p4-demo-console")]
         ("watch", arg) => match arg.parse() {
             Ok(n @ 1..=10) => Command::Watch(n),
@@ -121,6 +133,30 @@ fn parse(bytes: &[u8]) -> Command<'_> {
         ("echo", "") => Command::Error("EMPTY_ECHO"),
         ("echo", text) => Command::Echo(text),
         _ => Command::Error("UNKNOWN_COMMAND"),
+    }
+}
+
+#[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+fn parse_sd_read(arg: &str) -> Command<'_> {
+    let invalid =
+        Command::Error("USE sd info | sd read <lba> <count> | sd test-timeout <lba> <count>");
+    let mut words = arg.split_ascii_whitespace();
+    let withhold_irq = match words.next() {
+        Some("read") => false,
+        Some("test-timeout") => true,
+        _ => return invalid,
+    };
+    match (
+        words.next().and_then(|s| s.parse().ok()),
+        words.next().and_then(|s| s.parse().ok()),
+        words.next(),
+    ) {
+        (Some(lba), Some(count @ 1..=4), None) => Command::SdRead {
+            lba,
+            count,
+            withhold_irq,
+        },
+        _ => invalid,
     }
 }
 
@@ -222,6 +258,40 @@ mod tests {
                     assert_eq!(command, None);
                 }
             }
+        }
+    }
+
+    #[cfg(all(feature = "p4-demo-console", not(feature = "p4-uart-bench")))]
+    #[test]
+    fn sd_commands_accept_only_bounded_read_only_operations() {
+        assert_eq!(parse(b"sd info"), Command::SdInfo);
+        assert_eq!(
+            parse(b"sd read 0 1"),
+            Command::SdRead {
+                lba: 0,
+                count: 1,
+                withhold_irq: false
+            }
+        );
+        assert_eq!(
+            parse(b"sd test-timeout 5 4"),
+            Command::SdRead {
+                lba: 5,
+                count: 4,
+                withhold_irq: true
+            }
+        );
+        for line in [
+            b"sd info extra".as_slice(),
+            b"sd read 0 0",
+            b"sd read 0 5",
+            b"sd read 18446744073709551616 1",
+            b"sd read 0 1 extra",
+            b"sd write 0",
+            b"sd erase 0",
+            b"sd",
+        ] {
+            assert!(matches!(parse(line), Command::Error(_)));
         }
     }
 

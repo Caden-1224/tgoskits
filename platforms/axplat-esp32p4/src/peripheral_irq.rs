@@ -14,16 +14,21 @@ pub(crate) const UART0_LINE: usize = 17;
 // ESP32-P4 TRM §14: CORE0_AHB_PDMA_IN_CH1_INT_MAP_REG at matrix + 0xe4.
 const GDMA_RX: u32 = 57;
 pub(crate) const GDMA_RX_LINE: usize = 18;
+// ESP32-P4 interrupt matrix CORE0_SDIO_HOST_INT_MAP_REG at +0x5c.
+const SDMMC: u32 = 23;
+const SDMMC_LINE: usize = 19;
 const MATRIX: usize = 0x500d_6000;
 const CORE_STRIDE: usize = 0x800;
 const CLAIMED: usize = 1 << (usize::BITS - 1);
 static UART0_ROUTE: AtomicUsize = AtomicUsize::new(0);
 static GDMA_RX_ROUTE: AtomicUsize = AtomicUsize::new(0);
+static SDMMC_ROUTE: AtomicUsize = AtomicUsize::new(0);
 
 fn route(source: u32) -> Result<(&'static AtomicUsize, usize), IrqError> {
     match source {
         UART0 => Ok((&UART0_ROUTE, UART0_LINE)),
         GDMA_RX => Ok((&GDMA_RX_ROUTE, GDMA_RX_LINE)),
+        SDMMC => Ok((&SDMMC_ROUTE, SDMMC_LINE)),
         _ => Err(IrqError::Unsupported),
     }
 }
@@ -39,7 +44,7 @@ fn check_cpu(cpu: usize) -> Result<(), IrqError> {
 }
 
 /// Selects an online CPU for a supported peripheral matrix source before its driver claims it.
-/// Supports UART0 and AHB GDMA RX channel 1. A claimed route cannot migrate.
+/// Supports UART0, SDMMC and AHB GDMA RX channel 1. A claimed route cannot migrate.
 pub fn set_peripheral_irq_target(source: u32, cpu: usize) -> Result<(), IrqError> {
     let (target, _) = route(source)?;
     check_cpu(cpu)?;
@@ -93,6 +98,12 @@ pub(crate) fn claim_gdma_irq(cpu: usize) -> Result<usize, IrqError> {
     claim(GDMA_RX)
 }
 
+pub(crate) fn claim_sdmmc_irq(cpu: usize) -> Result<(IrqId, usize), IrqError> {
+    set_peripheral_irq_target(SDMMC, cpu)?;
+    claim(SDMMC).map(|owner| (SDMMC_IRQ, owner))
+}
+
+const SDMMC_IRQ: IrqId = IrqId::new(CPU_LOCAL_IRQ_DOMAIN, HwIrq(SDMMC_LINE as u32));
 pub(crate) const UART0_IRQ: IrqId = IrqId::new(CPU_LOCAL_IRQ_DOMAIN, HwIrq(UART0_LINE as u32));
 pub(crate) const GDMA_RX_IRQ: IrqId = IrqId::new(CPU_LOCAL_IRQ_DOMAIN, HwIrq(GDMA_RX_LINE as u32));
 
@@ -100,6 +111,7 @@ pub(crate) fn irq_for_line(line: usize) -> Option<IrqId> {
     match line {
         UART0_LINE => Some(UART0_IRQ),
         GDMA_RX_LINE => Some(GDMA_RX_IRQ),
+        SDMMC_LINE => Some(SDMMC_IRQ),
         _ => None,
     }
 }
@@ -108,6 +120,7 @@ pub(crate) fn check_target(irq: IrqId, cpu: usize) -> Result<usize, IrqError> {
     let (target, line) = match irq {
         UART0_IRQ => route(UART0)?,
         GDMA_RX_IRQ => route(GDMA_RX)?,
+        SDMMC_IRQ => route(SDMMC)?,
         _ => return Err(IrqError::Unsupported),
     };
     check_cpu(cpu)?;
